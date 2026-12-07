@@ -806,10 +806,13 @@ def sync_all_assets(
     asset_types: list[str] | None = None,
     include_details: bool = False,
     sync_type: str = "manual_all",
+    account_id: int | None = None,
 ) -> dict[str, Any]:
-    """统一同步所有（或指定类型）资产的实时行情与可选深度详情，并写入 SyncLog 和当日 PriceHistory."""
+    """统一同步所有（或指定账户/类型）资产的实时行情与可选深度详情，并写入 SyncLog 和当日 PriceHistory."""
     t0 = time.time()
     query = db.query(Asset)
+    if account_id is not None:
+        query = query.filter(Asset.account_id == account_id)
     if asset_types:
         query = query.filter(Asset.asset_type.in_(asset_types))
     assets = query.all()

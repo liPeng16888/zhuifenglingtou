@@ -29,7 +29,9 @@ import {
   fmtDateTime,
   fmtLimitAmount,
   fmtPct,
+  fmtShares,
   fmtSignedCNY,
+  getShareUnit,
   getTrendColorClass,
 } from "@/lib/format";
 import { useAppTheme } from "./ThemeProvider";
@@ -385,9 +387,15 @@ export function AssetDetailDrawer({
                     </span>
                   )}
                 </div>
-                <p className="text-[11px] text-slate-400 mt-1">
-                  净值/行情日期：{detail.nav_date || "--"} · 最近同步：{fmtDateTime(detail.last_synced_at)}
-                </p>
+                <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 mt-1.5 tabular-nums">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 font-medium">
+                    <CalendarClock className="w-3 h-3 text-indigo-500" />
+                    价格更新于：{fmtDateTime(detail.last_synced_at)}
+                  </span>
+                  {detail.nav_date && (
+                    <span>行情/净值日：{detail.nav_date}</span>
+                  )}
+                </div>
               </div>
               <div className="flex items-center gap-1.5">
                 <button
@@ -451,10 +459,15 @@ export function AssetDetailDrawer({
                 </div>
               </div>
               <div className="rounded-2xl bg-slate-50/90 dark:bg-slate-900 p-3 border border-slate-100 dark:border-slate-800">
-                <div className="text-[11px] text-slate-400">持仓成本价</div>
+                <div className="text-[11px] text-slate-400">持仓成本价 / 份额</div>
                 <div className="text-sm font-bold tabular-nums mt-1">
                   {detail.avg_cost > 0 ? `¥${detail.avg_cost.toFixed(detail.avg_cost < 20 ? 4 : 2)}` : "--"}
                 </div>
+                {detail.holding_shares > 0 && (
+                  <div className="text-[10px] text-slate-400 tabular-nums mt-0.5">
+                    持有 {fmtShares(detail.holding_shares, detail.asset_type)} {getShareUnit(detail.asset_type, detail.code)}
+                  </div>
+                )}
               </div>
               <div className="rounded-2xl bg-slate-50/90 dark:bg-slate-900 p-3 border border-slate-100 dark:border-slate-800">
                 <div className="text-[11px] text-slate-400">实际 / 目标占比</div>

@@ -6,6 +6,7 @@ import type {
   CustomAllocationResponse,
   DashboardData,
   HistoryCacheStats,
+  InvestmentAccount,
   RebalancePlan,
   RebalanceRule,
   TransactionItem,
@@ -18,6 +19,20 @@ const API_BASE =
     : "http://localhost:8000";
 
 const TOKEN_KEY = "flux_auth_token";
+const ACCOUNT_KEY = "flux_active_account_id";
+
+export function getActiveAccountId(): number | null {
+  if (typeof window === "undefined") return null;
+  const raw = localStorage.getItem(ACCOUNT_KEY);
+  if (!raw) return null;
+  const n = parseInt(raw, 10);
+  return Number.isNaN(n) || n <= 0 ? null : n;
+}
+
+export function setActiveAccountId(id: number): void {
+  if (typeof window === "undefined") return;
+  localStorage.setItem(ACCOUNT_KEY, String(id));
+}
 
 export function getStoredToken(): string | null {
   if (typeof window === "undefined") return null;
@@ -44,9 +59,11 @@ export function clearStoredToken(): void {
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const token = getStoredToken();
+  const accountId = getActiveAccountId();
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(accountId ? { "X-Account-Id": String(accountId) } : {}),
     ...((init?.headers as Record<string, string>) || {}),
   };
 
@@ -85,6 +102,14 @@ export const api = {
     ),
   logout: () => req<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
 
+  listAccounts: () => req<InvestmentAccount[]>("/api/accounts"),
+  createAccount: (payload: { name: string; description?: string | null; color?: string }) =>
+    req<InvestmentAccount>("/api/accounts", { method: "POST", body: JSON.stringify(payload) }),
+  updateAccount: (id: number, payload: { name?: string; description?: string | null; color?: string }) =>
+    req<InvestmentAccount>(`/api/accounts/${id}`, { method: "PATCH", body: JSON.stringify(payload) }),
+  deleteAccount: (id: number) =>
+    req<{ deleted: boolean; id: number }>(`/api/accounts/${id}`, { method: "DELETE" }),
+
   getDashboard: () => req<DashboardData>("/api/dashboard"),
   searchInstruments: (q: string, assetType?: string) =>
     req<{ items: { code: string; name: string; asset_type: string; market: string; extra?: string }[] }>(
@@ -112,9 +137,10 @@ export const api = {
     }>(`/api/assets/${id}/history?range=${range}&interval=${interval}`),
   getAssetHistoryExportUrl: (id: number, range = "all", interval = "1d") => {
     const tok = getStoredToken();
+    const accId = getActiveAccountId();
     return `${API_BASE}/api/assets/${id}/history/export?range=${encodeURIComponent(range)}&interval=${encodeURIComponent(interval)}${
       tok ? `&token=${encodeURIComponent(tok)}` : ""
-    }`;
+    }${accId ? `&account_id=${accId}` : ""}`;
   },
   getHistoryCacheStats: () => req<HistoryCacheStats>("/api/history/cache-stats"),
   syncAllHistoryCache: () =>

@@ -14,12 +14,14 @@ import {
   Trash2,
   ClipboardCheck,
   CalendarClock,
+  Clock,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import type { Asset, AssetGroup, AssetType } from "@/lib/types";
 import {
   ASSET_TYPE_META,
   fmtCNY,
+  fmtDateTime,
   fmtLimitAmount,
   fmtPct,
   fmtSignedCNY,
@@ -397,6 +399,19 @@ export default function AssetsPage() {
                     </div>
                     <div className={`text-xs font-semibold ${getTrendColorClass(a.change_pct, cnColor)}`}>
                       {fmtPct(a.change_pct)}
+                    </div>
+                    <div
+                      className="inline-flex items-center justify-end gap-0.5 text-[10px] text-slate-400 mt-0.5"
+                      title={a.nav_date ? `行情/净值日期：${a.nav_date}` : "价格更新时间"}
+                    >
+                      <Clock className="w-2.5 h-2.5 shrink-0" />
+                      <span>
+                        {a.last_synced_at
+                          ? `更新 ${fmtDateTime(a.last_synced_at)}`
+                          : a.nav_date
+                          ? `净值 ${a.nav_date.slice(5)}`
+                          : "未同步"}
+                      </span>
                     </div>
                   </div>
                 </div>

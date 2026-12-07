@@ -18,11 +18,27 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
 
 
-class Asset(Base):
-    __tablename__ = "assets"
+class Account(Base):
+    """投资账户（同一登录账号下可创建多个彼此完全隔离的投资账户，如实盘主账户、养老定投、模拟盘等）."""
+    __tablename__ = "accounts"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    code: Mapped[str] = mapped_column(String(32), unique=True, index=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    description: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    color: Mapped[str] = mapped_column(String(24), default="#4F46E5")
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+
+
+class Asset(Base):
+    __tablename__ = "assets"
+    __table_args__ = (UniqueConstraint("account_id", "code", name="uq_asset_account_code"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    account_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("accounts.id", ondelete="CASCADE"), default=1, index=True, nullable=False
+    )
+    code: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     # otc_fund | etf | gold | crypto | stock
     asset_type: Mapped[str] = mapped_column(String(24), index=True, nullable=False)
@@ -156,6 +172,9 @@ class RebalanceRule(Base):
     __tablename__ = "rebalance_rules"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    account_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("accounts.id", ondelete="CASCADE"), default=1, index=True, nullable=False
+    )
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     # price_target | etf_premium | daily_change | price_drop | pnl_pct | weight_deviation | fund_limit | valuation_pe | periodic
     rule_type: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -196,6 +215,9 @@ class AlertLog(Base):
     __tablename__ = "alert_logs"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    account_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("accounts.id", ondelete="CASCADE"), default=1, index=True, nullable=True
+    )
     rule_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("rebalance_rules.id", ondelete="SET NULL"), nullable=True
     )
@@ -244,6 +266,9 @@ class AssetGroup(Base):
     __tablename__ = "asset_groups"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    account_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("accounts.id", ondelete="CASCADE"), default=1, index=True, nullable=False
+    )
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     description: Mapped[str | None] = mapped_column(String(255), nullable=True)
     color: Mapped[str] = mapped_column(String(24), default="#4F46E5")
@@ -272,6 +297,9 @@ class AllocationItem(Base):
     __tablename__ = "allocation_items"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    account_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("accounts.id", ondelete="CASCADE"), default=1, index=True, nullable=False
+    )
     # group | asset
     item_type: Mapped[str] = mapped_column(String(16), nullable=False)
     group_id: Mapped[int | None] = mapped_column(

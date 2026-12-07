@@ -19,7 +19,9 @@ import {
 import { useAppTheme } from "./ThemeProvider";
 import { useAuth } from "./AuthProvider";
 import { BrandLogo } from "./BrandLogo";
-import { api } from "@/lib/api";
+import { AccountSwitcher } from "./AccountSwitcher";
+import { api, getActiveAccountId } from "@/lib/api";
+import type { InvestmentAccount } from "@/lib/types";
 
 const NAV_ITEMS = [
   { href: "/", label: "总览仪表盘", icon: LayoutDashboard },
@@ -35,9 +37,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const { dark, toggleDark, cnColor, toggleCnColor } = useAppTheme();
   const { authEnabled, authenticated, username, logout } = useAuth();
   const [unread, setUnread] = useState(0);
+  const [activeAccountId, setActiveAccountIdState] = useState<number>(() => getActiveAccountId() || 1);
+
+  const isAuthedReady = pathname !== "/login" && (!authEnabled || authenticated);
 
   useEffect(() => {
-    if (pathname === "/login" || (authEnabled && !authenticated)) return;
+    if (!isAuthedReady) return;
     let active = true;
     api
       .listAlerts()
@@ -48,7 +53,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     return () => {
       active = false;
     };
-  }, [pathname, authEnabled, authenticated]);
+  }, [pathname, isAuthedReady, activeAccountId]);
+
+  const handleSelectAccount = React.useCallback((acc: InvestmentAccount) => {
+    setActiveAccountIdState(acc.id);
+  }, []);
 
   // 登录页采用独立全屏极简布局，不渲染侧边栏
   if (pathname === "/login") {
@@ -60,7 +69,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* 左侧简约灵动侧边栏 */}
       <aside className="lg:w-64 lg:shrink-0 lg:sticky lg:top-0 lg:h-screen flex flex-col justify-between border-b lg:border-b-0 lg:border-r border-slate-200/70 dark:border-slate-800/80 bg-white/80 dark:bg-slate-950/75 backdrop-blur-xl px-4 py-4 lg:py-6 z-30">
         <div>
-          <Link href="/" className="flex items-center gap-3 px-2 mb-6 group">
+          <Link href="/" className="flex items-center gap-3 px-2 mb-4 group">
             <BrandLogo
               size={38}
               className="shrink-0 rounded-2xl shadow-md shadow-slate-900/15 group-hover:scale-105 transition-transform"
@@ -74,6 +83,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </div>
             </div>
           </Link>
+
+          {/* 多投资账户切换器（数据完全隔离） */}
+          <AccountSwitcher
+            activeAccountId={activeAccountId}
+            onSelectAccount={handleSelectAccount}
+            enabled={isAuthedReady}
+          />
 
           <nav className="flex lg:flex-col gap-1 overflow-x-auto pb-1 lg:pb-0">
             {NAV_ITEMS.map((item) => {
@@ -152,9 +168,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       </aside>
 
-      {/* 主内容区域 */}
+      {/* 主内容区域（按 activeAccountId 自动切换重挂载，确保不同账户数据 100% 隔离刷新） */}
       <main className="flex-1 min-w-0">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-8">
+        <div key={activeAccountId} className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-8">
           {children}
         </div>
       </main>

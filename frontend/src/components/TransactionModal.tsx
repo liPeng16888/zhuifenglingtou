@@ -78,7 +78,9 @@ export function TransactionModal({
 
   const estShares =
     parseFloat(amount) > 0 && parseFloat(price) > 0
-      ? (parseFloat(amount) / parseFloat(price)).toFixed(4)
+      ? selectedAsset?.asset_type === "crypto"
+        ? (parseFloat(amount) / parseFloat(price)).toFixed(8).replace(/\.?0+$/, "")
+        : (parseFloat(amount) / parseFloat(price)).toFixed(4)
       : "--";
 
   const handleSubmit = async (e: React.FormEvent) => {

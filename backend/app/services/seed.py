@@ -2,14 +2,18 @@ from datetime import datetime, timedelta
 
 from sqlalchemy.orm import Session
 
-from app.models.models import AlertLog, Asset, RebalanceRule, Transaction
+from app.models.models import Account, AlertLog, Asset, RebalanceRule, Transaction
 from app.services.market_data import sync_all_assets
 
 
-def seed_demo_data(db: Session, fetch_live: bool = True) -> dict:
-    """初始化全品类示例投资组合（场外基金 + 场内ETF + 黄金 + 加密货币 + A股），可在设置页一键清空."""
-    if db.query(Asset).count() > 0:
-        return {"seeded": False, "message": "数据库已有数据"}
+def seed_demo_data(db: Session, fetch_live: bool = True, account_id: int = 1) -> dict:
+    """初始化全品类示例投资组合（场外基金 + 场内ETF + 黄金 + 加密货币 + A股），按账户隔离."""
+    if db.query(Account).filter(Account.id == account_id).first() is None:
+        db.add(Account(id=account_id, name="默认主账户", description="默认投资账户", color="#4F46E5", is_default=(account_id == 1)))
+        db.commit()
+
+    if db.query(Asset).filter(Asset.account_id == account_id).count() > 0:
+        return {"seeded": False, "message": "当前账户已有数据"}
 
     demo_assets = [
         Asset(
@@ -206,6 +210,7 @@ def seed_demo_data(db: Session, fetch_live: bool = True) -> dict:
     ]
 
     for a in demo_assets:
+        a.account_id = account_id
         db.add(a)
     db.flush()
 
@@ -214,7 +219,7 @@ def seed_demo_data(db: Session, fetch_live: bool = True) -> dict:
     # 先拉取真实最新行情和深度档案，确保示例数据真实鲜活
     if fetch_live:
         try:
-            sync_all_assets(db, include_details=True, sync_type="initial_seed")
+            sync_all_assets(db, include_details=True, sync_type="initial_seed", account_id=account_id)
         except Exception:
             pass
 
@@ -296,10 +301,12 @@ def seed_demo_data(db: Session, fetch_live: bool = True) -> dict:
         ),
     ]
     for r in rules:
+        r.account_id = account_id
         db.add(r)
 
     db.add(
         AlertLog(
+            account_id=account_id,
             severity="info",
             title="欢迎使用追风灵投",
             message="已为你初始化涵盖场外基金、场内ETF、黄金、加密货币和A股的示例组合并拉取实时行情。你可在「提醒与设置」中随时一键清空并录入真实持仓。",

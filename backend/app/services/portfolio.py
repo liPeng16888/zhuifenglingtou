@@ -110,7 +110,7 @@ def compute_asset_metrics(asset: Asset, txs: list[Transaction]) -> dict[str, flo
         elif tx.tx_type == "dividend":
             realized_pnl += tx.amount
 
-    if shares < 1e-8:
+    if shares < 1e-10:
         shares = 0.0
         confirmed_cost_basis = 0.0
 
@@ -132,7 +132,7 @@ def compute_asset_metrics(asset: Asset, txs: list[Transaction]) -> dict[str, flo
         daily_pnl = 0.0
 
     return {
-        "holding_shares": round(shares, 6),
+        "holding_shares": round(shares, 8),
         "avg_cost": round(avg_cost, 4),
         "cost_basis": round(cost_basis, 2),
         "market_value": round(market_value, 2),
@@ -147,11 +147,23 @@ def compute_asset_metrics(asset: Asset, txs: list[Transaction]) -> dict[str, flo
     }
 
 
-def enrich_assets(db: Session, assets: list[Asset] | None = None) -> list[dict[str, Any]]:
-    """返回附带实时持仓市值、权重、偏离度的完整资产字典列表."""
+def enrich_assets(
+    db: Session,
+    assets: list[Asset] | None = None,
+    account_id: int | None = None,
+) -> list[dict[str, Any]]:
+    """返回附带实时持仓市值、权重、偏离度的完整资产字典列表（支持按账户隔离）."""
     if assets is None:
-        assets = db.query(Asset).order_by(Asset.is_holding.desc(), Asset.target_weight.desc(), Asset.id.asc()).all()
-    all_txs = db.query(Transaction).all()
+        q = db.query(Asset)
+        if account_id is not None:
+            q = q.filter(Asset.account_id == account_id)
+        assets = q.order_by(Asset.is_holding.desc(), Asset.target_weight.desc(), Asset.id.asc()).all()
+    asset_ids = [a.id for a in assets]
+    all_txs = (
+        db.query(Transaction).filter(Transaction.asset_id.in_(asset_ids)).all()
+        if asset_ids
+        else []
+    )
     tx_by_asset: dict[int, list[Transaction]] = defaultdict(list)
     for tx in all_txs:
         tx_by_asset[tx.asset_id].append(tx)
@@ -190,14 +202,21 @@ def enrich_assets(db: Session, assets: list[Asset] | None = None) -> list[dict[s
     return enriched
 
 
-def enrich_groups(db: Session, enriched_assets: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+def enrich_groups(
+    db: Session,
+    enriched_assets: list[dict[str, Any]] | None = None,
+    account_id: int | None = None,
+) -> list[dict[str, Any]]:
     """聚合计算每个手动投资组合的合计市值、本金、盈亏、日盈亏、实际占比与偏离."""
     if enriched_assets is None:
-        enriched_assets = enrich_assets(db)
+        enriched_assets = enrich_assets(db, account_id=account_id)
     asset_map = {a["id"]: a for a in enriched_assets}
     total_mv = sum(a["market_value"] for a in enriched_assets)
 
-    groups = db.query(AssetGroup).order_by(AssetGroup.id.asc()).all()
+    gq = db.query(AssetGroup)
+    if account_id is not None:
+        gq = gq.filter(AssetGroup.account_id == account_id)
+    groups = gq.order_by(AssetGroup.id.asc()).all()
     out: list[dict[str, Any]] = []
     for g in groups:
         member_ids = [m.asset_id for m in g.members]
@@ -247,11 +266,16 @@ def enrich_groups(db: Session, enriched_assets: list[dict[str, Any]] | None = No
     return out
 
 
-def bootstrap_default_allocations(db: Session) -> int:
-    """若 allocation_items 尚为空，自动从已有组合及未分组的持仓单品初始化首页配置面板."""
-    if db.query(AllocationItem).count() > 0:
+def bootstrap_default_allocations(db: Session, account_id: int = 1) -> int:
+    """若当前账户的 allocation_items 尚为空，自动从已有组合及未分组的持仓单品初始化首页配置面板."""
+    if db.query(AllocationItem).filter(AllocationItem.account_id == account_id).count() > 0:
         return 0
-    groups = db.query(AssetGroup).order_by(AssetGroup.id.asc()).all()
+    groups = (
+        db.query(AssetGroup)
+        .filter(AssetGroup.account_id == account_id)
+        .order_by(AssetGroup.id.asc())
+        .all()
+    )
     grouped_asset_ids: set[int] = set()
     created = 0
     for idx, g in enumerate(groups):
@@ -259,6 +283,7 @@ def bootstrap_default_allocations(db: Session) -> int:
             grouped_asset_ids.add(m.asset_id)
         db.add(
             AllocationItem(
+                account_id=account_id,
                 item_type="group",
                 group_id=g.id,
                 target_weight=g.target_weight,
@@ -268,12 +293,18 @@ def bootstrap_default_allocations(db: Session) -> int:
         )
         created += 1
 
-    assets = db.query(Asset).filter(Asset.is_holding.is_(True)).order_by(Asset.target_weight.desc(), Asset.id.asc()).all()
+    assets = (
+        db.query(Asset)
+        .filter(Asset.account_id == account_id, Asset.is_holding.is_(True))
+        .order_by(Asset.target_weight.desc(), Asset.id.asc())
+        .all()
+    )
     for a in assets:
         if a.id in grouped_asset_ids:
             continue
         db.add(
             AllocationItem(
+                account_id=account_id,
                 item_type="asset",
                 asset_id=a.id,
                 target_weight=a.target_weight,
@@ -292,17 +323,21 @@ def get_custom_allocations(
     db: Session,
     enriched_assets: list[dict[str, Any]] | None = None,
     enriched_groups: list[dict[str, Any]] | None = None,
+    account_id: int | None = None,
 ) -> dict[str, Any]:
     """构建首页「资产配置与偏离」的自定义单品/组合统计列表（组合按合计资产呈现）."""
     if enriched_assets is None:
-        enriched_assets = enrich_assets(db)
+        enriched_assets = enrich_assets(db, account_id=account_id)
     if enriched_groups is None:
-        enriched_groups = enrich_groups(db, enriched_assets)
+        enriched_groups = enrich_groups(db, enriched_assets, account_id=account_id)
 
     asset_map = {a["id"]: a for a in enriched_assets}
     group_map = {g["id"]: g for g in enriched_groups}
 
-    rows = db.query(AllocationItem).order_by(AllocationItem.sort_order.asc(), AllocationItem.id.asc()).all()
+    rq = db.query(AllocationItem)
+    if account_id is not None:
+        rq = rq.filter(AllocationItem.account_id == account_id)
+    rows = rq.order_by(AllocationItem.sort_order.asc(), AllocationItem.id.asc()).all()
     resolved: list[dict[str, Any]] = []
     seen_group_members: set[int] = set()
     standalone_asset_ids: set[int] = set()
@@ -372,12 +407,20 @@ def get_custom_allocations(
     }
 
 
-def get_portfolio_summary(db: Session) -> dict[str, Any]:
-    """构建仪表盘核心聚合数据：净资产、盈亏、XIRR、大类配置分布、自定义组合配置与收益趋势."""
-    items = enrich_assets(db)
-    groups = enrich_groups(db, items)
-    custom_alloc = get_custom_allocations(db, items, groups)
-    all_txs = db.query(Transaction).order_by(Transaction.tx_date.asc()).all()
+def get_portfolio_summary(db: Session, account_id: int | None = None) -> dict[str, Any]:
+    """构建仪表盘核心聚合数据：净资产、盈亏、XIRR、大类配置分布、自定义组合配置与收益趋势（按账户隔离）."""
+    items = enrich_assets(db, account_id=account_id)
+    groups = enrich_groups(db, items, account_id=account_id)
+    custom_alloc = get_custom_allocations(db, items, groups, account_id=account_id)
+    asset_ids = [i["id"] for i in items]
+    all_txs = (
+        db.query(Transaction)
+        .filter(Transaction.asset_id.in_(asset_ids))
+        .order_by(Transaction.tx_date.asc())
+        .all()
+        if asset_ids
+        else []
+    )
 
     total_mv = sum(i["market_value"] for i in items)
     total_cost = sum(i["cost_basis"] for i in items)

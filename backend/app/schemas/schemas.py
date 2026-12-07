@@ -4,6 +4,31 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 
+class AccountCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=64)
+    description: str | None = None
+    color: str = "#4F46E5"
+
+
+class AccountUpdate(BaseModel):
+    name: str | None = Field(None, min_length=1, max_length=64)
+    description: str | None = None
+    color: str | None = None
+
+
+class AccountOut(BaseModel):
+    id: int
+    name: str
+    description: str | None = None
+    color: str = "#4F46E5"
+    is_default: bool = False
+    asset_count: int = 0
+    total_market_value: float = 0.0
+    created_at: datetime | None = None
+
+    model_config = {"from_attributes": True}
+
+
 class DcaScheduleItem(BaseModel):
     frequency: str = Field(..., pattern="^(daily|weekly|biweekly|monthly)$")
     day: int | None = None  # weekly/biweekly: 0..6 (周一..周日), monthly: 1..28, daily: None

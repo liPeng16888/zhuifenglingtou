@@ -674,3 +674,44 @@ def test_qdii_pending_holdings_and_auto_settlement(monkeypatch):
     assert dca_res["recorded_count"] == 1
     assert dca_res["recorded"][0]["status"] == "pending"
     assert dca_res["recorded"][0]["shares"] == 0.0
+
+
+def test_multi_account_complete_isolation():
+    from app.models.models import Account, AlertLog
+    from app.services import rebalance as rb
+    from app.services.portfolio import enrich_assets, get_portfolio_summary
+
+    db = _make_memory_db()
+    acc1 = Account(id=1, name="实盘主账户", color="#4F46E5", is_default=True)
+    acc2 = Account(id=2, name="养老模拟账户", color="#10B981", is_default=False)
+    db.add_all([acc1, acc2])
+    db.flush()
+
+    # 两个账户可以同时持有同一个产品代码 518880，数据完全独立
+    a1 = Asset(account_id=1, code="518880", name="华安黄金ETF", asset_type="gold", current_price=7.0, price_cny=7.0, target_weight=50.0)
+    a2 = Asset(account_id=2, code="518880", name="华安黄金ETF", asset_type="gold", current_price=7.0, price_cny=7.0, target_weight=20.0)
+    db.add_all([a1, a2])
+    db.flush()
+
+    db.add_all([
+        Transaction(asset_id=a1.id, tx_type="buy", tx_date=datetime(2026, 1, 1), shares=1000.0, price=6.0, amount=6000.0, fee=0),  # mv=7000
+        Transaction(asset_id=a2.id, tx_type="buy", tx_date=datetime(2026, 1, 1), shares=100.0, price=6.5, amount=650.0, fee=0),    # mv=700
+        RebalanceRule(account_id=1, name="主账户偏离规则", rule_type="weight_deviation", threshold_value=5.0, enabled=True),
+        RebalanceRule(account_id=2, name="养老账户偏离规则", rule_type="weight_deviation", threshold_value=5.0, enabled=True),
+    ])
+    db.commit()
+
+    # 1. 账户 1 与账户 2 资产、总市值完全隔离
+    s1 = get_portfolio_summary(db, account_id=1)
+    s2 = get_portfolio_summary(db, account_id=2)
+    assert s1["total_market_value"] == 7000.0
+    assert s2["total_market_value"] == 700.0
+    assert len(enrich_assets(db, account_id=1)) == 1
+    assert len(enrich_assets(db, account_id=2)) == 1
+
+    # 2. 按账户巡检规则只评估对应账户，告警记录归属各自 account_id
+    alerts1 = rb.evaluate_rebalance_rules(db, force_check=True, account_id=1)
+    assert len(alerts1) == 1
+    assert "[实盘主账户]" in alerts1[0]["title"]
+    assert db.query(AlertLog).filter(AlertLog.account_id == 1).count() == 1
+    assert db.query(AlertLog).filter(AlertLog.account_id == 2).count() == 0

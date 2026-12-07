@@ -1,3 +1,14 @@
+export interface InvestmentAccount {
+  id: number;
+  name: string;
+  description?: string | null;
+  color: string;
+  is_default: boolean;
+  asset_count: number;
+  total_market_value: number;
+  created_at?: string | null;
+}
+
 export type AssetType = "otc_fund" | "etf" | "gold" | "crypto" | "stock";
 
 export interface RedeemFeeTier {

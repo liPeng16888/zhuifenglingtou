@@ -25,6 +25,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.scheduler import get_scheduler_jobs
 from app.models.models import (
+    Account,
     AlertLog,
     AllocationItem,
     Asset,
@@ -38,6 +39,9 @@ from app.models.models import (
     WebhookChannel,
 )
 from app.schemas.schemas import (
+    AccountCreate,
+    AccountOut,
+    AccountUpdate,
     AlertLogOut,
     AllocationItemCreate,
     AllocationItemUpdate,
@@ -168,20 +172,155 @@ def logout(response: Response):
     return {"ok": True}
 
 
+# ---------------- Investment Accounts (多投资账户切换与隔离) ----------------
+
+
+def _ensure_default_account(db: Session) -> Account:
+    acc = db.query(Account).order_by(Account.is_default.desc(), Account.id.asc()).first()
+    if acc is None:
+        acc = Account(
+            id=1,
+            name="默认主账户",
+            description="默认投资账户",
+            color="#4F46E5",
+            is_default=True,
+        )
+        db.add(acc)
+        db.commit()
+        db.refresh(acc)
+    return acc
+
+
+def get_account_id(request: Request, db: Session = Depends(get_db)) -> int:
+    """从请求头 X-Account-Id 或查询参数 account_id 解析当前激活的投资账户 ID（缺失时回落默认账户）."""
+    raw = request.headers.get("X-Account-Id") or request.query_params.get("account_id")
+    if raw:
+        try:
+            acc_id = int(raw)
+            found = db.query(Account.id).filter(Account.id == acc_id).first()
+            if found:
+                return acc_id
+        except (ValueError, TypeError):
+            pass
+    return _ensure_default_account(db).id
+
+
+def _serialize_account(db: Session, acc: Account) -> AccountOut:
+    items = enrich_assets(db, account_id=acc.id)
+    total_mv = round(sum(i["market_value"] for i in items), 2)
+    return AccountOut(
+        id=acc.id,
+        name=acc.name,
+        description=acc.description,
+        color=acc.color or "#4F46E5",
+        is_default=bool(acc.is_default),
+        asset_count=len(items),
+        total_market_value=total_mv,
+        created_at=acc.created_at,
+    )
+
+
+@router.get("/accounts", response_model=list[AccountOut])
+def list_accounts(db: Session = Depends(get_db)):
+    _ensure_default_account(db)
+    accs = db.query(Account).order_by(Account.is_default.desc(), Account.id.asc()).all()
+    return [_serialize_account(db, a) for a in accs]
+
+
+@router.post("/accounts", response_model=AccountOut)
+def create_account(payload: AccountCreate, db: Session = Depends(get_db)):
+    _ensure_default_account(db)
+    name = payload.name.strip()
+    dup = db.query(Account).filter(Account.name == name).first()
+    if dup:
+        raise HTTPException(status_code=400, detail=f"已存在名为「{name}」的投资账户")
+    acc = Account(
+        name=name,
+        description=payload.description.strip() if payload.description else None,
+        color=payload.color or "#4F46E5",
+        is_default=False,
+    )
+    db.add(acc)
+    db.commit()
+    db.refresh(acc)
+    return _serialize_account(db, acc)
+
+
+@router.patch("/accounts/{acc_id}", response_model=AccountOut)
+def update_account(acc_id: int, payload: AccountUpdate, db: Session = Depends(get_db)):
+    acc = db.query(Account).filter(Account.id == acc_id).first()
+    if not acc:
+        raise HTTPException(status_code=404, detail="投资账户不存在")
+    data = payload.model_dump(exclude_unset=True)
+    if "name" in data and data["name"]:
+        new_name = data["name"].strip()
+        dup = db.query(Account).filter(Account.name == new_name, Account.id != acc_id).first()
+        if dup:
+            raise HTTPException(status_code=400, detail=f"已存在名为「{new_name}」的投资账户")
+        acc.name = new_name
+    if "description" in data:
+        acc.description = data["description"].strip() if data["description"] else None
+    if "color" in data and data["color"]:
+        acc.color = data["color"]
+    db.add(acc)
+    db.commit()
+    db.refresh(acc)
+    return _serialize_account(db, acc)
+
+
+@router.delete("/accounts/{acc_id}")
+def delete_account(acc_id: int, db: Session = Depends(get_db)):
+    total = db.query(Account).count()
+    if total <= 1:
+        raise HTTPException(status_code=400, detail="至少需要保留 1 个投资账户，无法删除最后一个账户")
+    acc = db.query(Account).filter(Account.id == acc_id).first()
+    if not acc:
+        raise HTTPException(status_code=404, detail="投资账户不存在")
+
+    # 清理该账户下的全部业务数据（完全隔离，不影响其它账户）
+    asset_ids = [a.id for a in db.query(Asset.id).filter(Asset.account_id == acc_id).all()]
+    group_ids = [g.id for g in db.query(AssetGroup.id).filter(AssetGroup.account_id == acc_id).all()]
+    db.query(AlertLog).filter(AlertLog.account_id == acc_id).delete(synchronize_session=False)
+    db.query(AllocationItem).filter(AllocationItem.account_id == acc_id).delete(synchronize_session=False)
+    if group_ids:
+        db.query(AssetGroupMember).filter(AssetGroupMember.group_id.in_(group_ids)).delete(synchronize_session=False)
+    db.query(AssetGroup).filter(AssetGroup.account_id == acc_id).delete(synchronize_session=False)
+    db.query(RebalanceRule).filter(RebalanceRule.account_id == acc_id).delete(synchronize_session=False)
+    if asset_ids:
+        db.query(Transaction).filter(Transaction.asset_id.in_(asset_ids)).delete(synchronize_session=False)
+        db.query(PriceHistory).filter(PriceHistory.asset_id.in_(asset_ids)).delete(synchronize_session=False)
+    db.query(Asset).filter(Asset.account_id == acc_id).delete(synchronize_session=False)
+    was_default = acc.is_default
+    db.delete(acc)
+    db.flush()
+    if was_default:
+        first_left = db.query(Account).order_by(Account.id.asc()).first()
+        if first_left:
+            first_left.is_default = True
+            db.add(first_left)
+    db.commit()
+    return {"deleted": True, "id": acc_id}
+
+
 @router.get("/dashboard")
-def dashboard(db: Session = Depends(get_db)):
-    summary = get_portfolio_summary(db)
+def dashboard(account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
+    summary = get_portfolio_summary(db, account_id=account_id)
     unread_alerts = (
         db.query(AlertLog)
-        .filter(AlertLog.is_read.is_(False))
+        .filter(AlertLog.account_id == account_id, AlertLog.is_read.is_(False))
         .order_by(AlertLog.created_at.desc())
         .limit(5)
         .all()
     )
-    unread_count = db.query(AlertLog).filter(AlertLog.is_read.is_(False)).count()
+    unread_count = (
+        db.query(AlertLog)
+        .filter(AlertLog.account_id == account_id, AlertLog.is_read.is_(False))
+        .count()
+    )
     last_sync = db.query(SyncLog).order_by(SyncLog.created_at.desc()).first()
     return {
         **summary,
+        "account_id": account_id,
         "unread_alert_count": unread_count,
         "recent_alerts": [AlertLogOut.model_validate(a).model_dump() for a in unread_alerts],
         "last_sync": {
@@ -205,9 +344,10 @@ def search(q: str = Query(..., min_length=1), asset_type: str | None = None):
 def list_assets(
     asset_type: str | None = None,
     scope: str = Query("all", pattern="^(all|holding|watchlist)$"),
+    account_id: int = Depends(get_account_id),
     db: Session = Depends(get_db),
 ):
-    items = enrich_assets(db)
+    items = enrich_assets(db, account_id=account_id)
     if asset_type and asset_type != "all":
         items = [i for i in items if i["asset_type"] == asset_type]
     if scope == "holding":
@@ -218,11 +358,19 @@ def list_assets(
 
 
 @router.post("/assets", response_model=AssetOut)
-def create_asset(payload: AssetCreate, db: Session = Depends(get_db)):
+def create_asset(
+    payload: AssetCreate,
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
     code = payload.code.strip().upper()
-    existing = db.query(Asset).filter(Asset.code == code).first()
+    existing = (
+        db.query(Asset)
+        .filter(Asset.account_id == account_id, Asset.code == code)
+        .first()
+    )
     if existing:
-        raise HTTPException(status_code=400, detail=f"标的 {code} 已存在于资产列表中")
+        raise HTTPException(status_code=400, detail=f"标的 {code} 已存在于当前账户的资产列表中")
 
     market = payload.market
     if not market:
@@ -237,6 +385,7 @@ def create_asset(payload: AssetCreate, db: Session = Depends(get_db)):
 
     currency = "USDT" if payload.asset_type == "crypto" else "CNY"
     asset = Asset(
+        account_id=account_id,
         code=code,
         name=payload.name or code,
         asset_type=payload.asset_type,
@@ -267,12 +416,18 @@ def create_asset(payload: AssetCreate, db: Session = Depends(get_db)):
 
     # 立即抓取该标的实时行情与深度详情
     try:
-        sync_all_assets(db, asset_types=[asset.asset_type], include_details=True, sync_type="asset_added")
+        sync_all_assets(
+            db,
+            asset_types=[asset.asset_type],
+            include_details=True,
+            sync_type="asset_added",
+            account_id=account_id,
+        )
         db.refresh(asset)
     except Exception:
         pass
 
-    enriched = enrich_assets(db, db.query(Asset).all())
+    enriched = enrich_assets(db, account_id=account_id)
     for item in enriched:
         if item["id"] == asset.id:
             return item
@@ -280,8 +435,12 @@ def create_asset(payload: AssetCreate, db: Session = Depends(get_db)):
 
 
 @router.get("/assets/{asset_id}", response_model=AssetOut)
-def get_asset(asset_id: int, db: Session = Depends(get_db)):
-    items = enrich_assets(db)
+def get_asset(
+    asset_id: int,
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    items = enrich_assets(db, account_id=account_id)
     for item in items:
         if item["id"] == asset_id:
             return item
@@ -289,8 +448,13 @@ def get_asset(asset_id: int, db: Session = Depends(get_db)):
 
 
 @router.patch("/assets/{asset_id}", response_model=AssetOut)
-def update_asset(asset_id: int, payload: AssetUpdate, db: Session = Depends(get_db)):
-    asset = db.query(Asset).filter(Asset.id == asset_id).first()
+def update_asset(
+    asset_id: int,
+    payload: AssetUpdate,
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    asset = db.query(Asset).filter(Asset.id == asset_id, Asset.account_id == account_id).first()
     if not asset:
         raise HTTPException(status_code=404, detail="资产不存在")
 
@@ -323,7 +487,7 @@ def update_asset(asset_id: int, payload: AssetUpdate, db: Session = Depends(get_
     db.add(asset)
     db.commit()
 
-    items = enrich_assets(db)
+    items = enrich_assets(db, account_id=account_id)
     for item in items:
         if item["id"] == asset_id:
             return item
@@ -331,8 +495,12 @@ def update_asset(asset_id: int, payload: AssetUpdate, db: Session = Depends(get_
 
 
 @router.delete("/assets/{asset_id}")
-def delete_asset(asset_id: int, db: Session = Depends(get_db)):
-    asset = db.query(Asset).filter(Asset.id == asset_id).first()
+def delete_asset(
+    asset_id: int,
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    asset = db.query(Asset).filter(Asset.id == asset_id, Asset.account_id == account_id).first()
     if not asset:
         raise HTTPException(status_code=404, detail="资产不存在")
     db.delete(asset)
@@ -341,15 +509,25 @@ def delete_asset(asset_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/assets/{asset_id}/sync", response_model=AssetOut)
-def sync_single_asset(asset_id: int, db: Session = Depends(get_db)):
-    asset = db.query(Asset).filter(Asset.id == asset_id).first()
+def sync_single_asset(
+    asset_id: int,
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    asset = db.query(Asset).filter(Asset.id == asset_id, Asset.account_id == account_id).first()
     if not asset:
         raise HTTPException(status_code=404, detail="资产不存在")
-    sync_all_assets(db, asset_types=[asset.asset_type], include_details=False, sync_type="single_asset")
+    sync_all_assets(
+        db,
+        asset_types=[asset.asset_type],
+        include_details=False,
+        sync_type="single_asset",
+        account_id=account_id,
+    )
     sync_asset_details(db, asset)
     db.commit()
-    settle_pending_transactions(db, asset_id=asset.id, notify_webhook=False)
-    items = enrich_assets(db)
+    settle_pending_transactions(db, asset_id=asset.id, notify_webhook=False, account_id=account_id)
+    items = enrich_assets(db, account_id=account_id)
     for item in items:
         if item["id"] == asset_id:
             return item
@@ -469,12 +647,23 @@ def sync_all_history_cache(db: Session = Depends(get_db)):
 
 
 @router.get("/transactions", response_model=list[TransactionOut])
-def list_transactions(asset_id: int | None = None, limit: int = Query(200, le=1000), db: Session = Depends(get_db)):
-    q = db.query(Transaction).order_by(Transaction.tx_date.desc(), Transaction.id.desc())
+def list_transactions(
+    asset_id: int | None = None,
+    limit: int = Query(200, le=1000),
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    asset_map = {a.id: a for a in db.query(Asset).filter(Asset.account_id == account_id).all()}
+    if not asset_map:
+        return []
+    q = (
+        db.query(Transaction)
+        .filter(Transaction.asset_id.in_(list(asset_map.keys())))
+        .order_by(Transaction.tx_date.desc(), Transaction.id.desc())
+    )
     if asset_id:
         q = q.filter(Transaction.asset_id == asset_id)
     txs = q.limit(limit).all()
-    asset_map = {a.id: a for a in db.query(Asset).all()}
     out = []
     for tx in txs:
         a = asset_map.get(tx.asset_id)
@@ -500,8 +689,12 @@ def list_transactions(asset_id: int | None = None, limit: int = Query(200, le=10
 
 
 @router.post("/transactions", response_model=TransactionOut)
-def create_transaction(payload: TransactionCreate, db: Session = Depends(get_db)):
-    asset = db.query(Asset).filter(Asset.id == payload.asset_id).first()
+def create_transaction(
+    payload: TransactionCreate,
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    asset = db.query(Asset).filter(Asset.id == payload.asset_id, Asset.account_id == account_id).first()
     if not asset:
         raise HTTPException(status_code=404, detail="关联资产不存在")
 
@@ -514,7 +707,7 @@ def create_transaction(payload: TransactionCreate, db: Session = Depends(get_db)
         price = payload.price or asset.price_cny or asset.current_price
         if not price or price <= 0:
             raise HTTPException(status_code=400, detail="请提供有效的成交单价（若尚未出净值可勾选在途待确认）")
-        shares = payload.shares if (payload.shares and payload.shares > 0) else round(payload.amount / price, 6)
+        shares = payload.shares if (payload.shares and payload.shares > 0) else round(payload.amount / price, 8)
         confirm_nav_d = payload.confirm_nav_date
 
     tx = Transaction(
@@ -558,9 +751,15 @@ def create_transaction(payload: TransactionCreate, db: Session = Depends(get_db)
 def trigger_settle_pending(
     asset_id: int | None = None,
     notify_webhook: bool = False,
+    account_id: int = Depends(get_account_id),
     db: Session = Depends(get_db),
 ):
-    return settle_pending_transactions(db, asset_id=asset_id, notify_webhook=notify_webhook)
+    return settle_pending_transactions(
+        db,
+        asset_id=asset_id,
+        notify_webhook=notify_webhook,
+        account_id=account_id,
+    )
 
 
 @router.post("/transactions/{tx_id}/confirm", response_model=TransactionOut)
@@ -582,13 +781,13 @@ def confirm_pending_transaction(
     net_amount = max(0.0, tx.amount - fee)
 
     if payload.shares and payload.shares > 0:
-        shares = round(payload.shares, 6)
+        shares = round(payload.shares, 8)
         price = round(payload.price, 4) if (payload.price and payload.price > 0) else round(net_amount / shares, 4)
     else:
         price = payload.price or asset.price_cny or asset.current_price
         if not price or price <= 0:
             raise HTTPException(status_code=400, detail="请填写确认净值或确认份额")
-        shares = round((net_amount if asset.asset_type == "otc_fund" else tx.amount) / price, 6)
+        shares = round((net_amount if asset.asset_type == "otc_fund" else tx.amount) / price, 8)
 
     tx.price = round(price, 4)
     tx.shares = shares
@@ -640,7 +839,7 @@ def update_transaction(tx_id: int, payload: TransactionUpdate, db: Session = Dep
         setattr(tx, k, v)
     # 若只改了金额或单价且已确认，自动重算份额
     if (tx.status or "confirmed") == "confirmed" and ("amount" in data or "price" in data) and "shares" not in data and tx.price > 0:
-        tx.shares = round(tx.amount / tx.price, 6)
+        tx.shares = round(tx.amount / tx.price, 8)
     db.add(tx)
     db.commit()
     db.refresh(tx)
@@ -667,9 +866,13 @@ def update_transaction(tx_id: int, payload: TransactionUpdate, db: Session = Dep
 
 
 @router.post("/holdings/init-batch")
-def init_holdings_batch(payload: InitialHoldingBatchRequest, db: Session = Depends(get_db)):
+def init_holdings_batch(
+    payload: InitialHoldingBatchRequest,
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
     try:
-        return apply_initial_holdings(db, [it.model_dump() for it in payload.items])
+        return apply_initial_holdings(db, [it.model_dump() for it in payload.items], account_id=account_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -678,22 +881,33 @@ def init_holdings_batch(payload: InitialHoldingBatchRequest, db: Session = Depen
 def run_auto_dca_now(
     asset_id: int | None = None,
     notify_webhook: bool = True,
+    account_id: int = Depends(get_account_id),
     db: Session = Depends(get_db),
 ):
-    return execute_auto_dca(db, notify_webhook=notify_webhook, force_asset_id=asset_id)
+    return execute_auto_dca(
+        db,
+        notify_webhook=notify_webhook,
+        force_asset_id=asset_id,
+        account_id=account_id,
+    )
 
 
 # ---------------- Sync & Scheduler ----------------
 
 
 @router.post("/sync/now")
-def trigger_sync(include_details: bool = True, db: Session = Depends(get_db)):
-    res = sync_all_assets(db, include_details=include_details, sync_type="manual_all")
-    settled = settle_pending_transactions(db, notify_webhook=False)
+def trigger_sync(
+    include_details: bool = True,
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    res = sync_all_assets(db, include_details=include_details, sync_type="manual_all", account_id=account_id)
+    settled = settle_pending_transactions(db, notify_webhook=False, account_id=account_id)
     alerts = evaluate_rebalance_rules(
         db,
         limit_changes=res.get("limit_changes"),
         fee_changes=res.get("fee_changes"),
+        account_id=account_id,
     )
     return {**res, "settled_pending": settled, "triggered_alerts": alerts}
 
@@ -722,13 +936,18 @@ def sync_status(db: Session = Depends(get_db)):
 
 
 @router.post("/rebalance/calculate")
-def rebalance_calculate(payload: RebalanceCalcRequest, db: Session = Depends(get_db)):
+def rebalance_calculate(
+    payload: RebalanceCalcRequest,
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
     return calculate_rebalance_plan(
         db,
         mode=payload.mode,
         cash_amount=payload.cash_amount,
         min_trade_amount=payload.min_trade_amount,
         use_groups=payload.use_groups,
+        account_id=account_id,
     )
 
 
@@ -753,7 +972,7 @@ def rebalance_execute(payload: RebalanceExecuteRequest, db: Session = Depends(ge
         if it.action not in ("buy", "sell") or it.trade_amount <= 0 or it.price_cny <= 0:
             continue
         tx_type = "rebalance_buy" if it.action == "buy" else "rebalance_sell"
-        shares = round(it.trade_amount / it.price_cny, 6)
+        shares = round(it.trade_amount / it.price_cny, 8)
         db.add(
             Transaction(
                 asset_id=it.asset_id,
@@ -777,16 +996,20 @@ class BatchWeightsRequest(BaseModel):
 
 
 @router.post("/rebalance/weights")
-def update_target_weights(payload: BatchWeightsRequest, db: Session = Depends(get_db)):
+def update_target_weights(
+    payload: BatchWeightsRequest,
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
     updated = 0
     for aid, w in payload.weights.items():
-        asset = db.query(Asset).filter(Asset.id == aid).first()
+        asset = db.query(Asset).filter(Asset.id == aid, Asset.account_id == account_id).first()
         if asset:
             asset.target_weight = round(max(0.0, min(100.0, float(w))), 2)
             db.add(asset)
             updated += 1
     for gid, w in payload.group_weights.items():
-        grp = db.query(AssetGroup).filter(AssetGroup.id == gid).first()
+        grp = db.query(AssetGroup).filter(AssetGroup.id == gid, AssetGroup.account_id == account_id).first()
         if grp:
             grp.target_weight = round(max(0.0, min(100.0, float(w))), 2)
             db.add(grp)
@@ -849,29 +1072,47 @@ def _normalize_rule_targets(data: dict[str, Any]) -> None:
 
 
 @router.get("/rules", response_model=list[RebalanceRuleOut])
-def list_rules(db: Session = Depends(get_db)):
-    rules = db.query(RebalanceRule).order_by(RebalanceRule.id.desc()).all()
-    asset_map = {a.id: a for a in db.query(Asset).all()}
-    group_map = {g.id: g for g in db.query(AssetGroup).all()}
+def list_rules(account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
+    rules = (
+        db.query(RebalanceRule)
+        .filter(RebalanceRule.account_id == account_id)
+        .order_by(RebalanceRule.id.desc())
+        .all()
+    )
+    asset_map = {a.id: a for a in db.query(Asset).filter(Asset.account_id == account_id).all()}
+    group_map = {g.id: g for g in db.query(AssetGroup).filter(AssetGroup.account_id == account_id).all()}
     return [_serialize_rule(r, asset_map, group_map) for r in rules]
 
 
 @router.post("/rules", response_model=RebalanceRuleOut)
-def create_rule(payload: RebalanceRuleCreate, db: Session = Depends(get_db)):
+def create_rule(
+    payload: RebalanceRuleCreate,
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
     data = payload.model_dump()
     _normalize_rule_targets(data)
-    rule = RebalanceRule(**data)
+    rule = RebalanceRule(account_id=account_id, **data)
     db.add(rule)
     db.commit()
     db.refresh(rule)
-    asset_map = {a.id: a for a in db.query(Asset).all()}
-    group_map = {g.id: g for g in db.query(AssetGroup).all()}
+    asset_map = {a.id: a for a in db.query(Asset).filter(Asset.account_id == account_id).all()}
+    group_map = {g.id: g for g in db.query(AssetGroup).filter(AssetGroup.account_id == account_id).all()}
     return _serialize_rule(rule, asset_map, group_map)
 
 
 @router.patch("/rules/{rule_id}", response_model=RebalanceRuleOut)
-def update_rule(rule_id: int, payload: RebalanceRuleUpdate, db: Session = Depends(get_db)):
-    rule = db.query(RebalanceRule).filter(RebalanceRule.id == rule_id).first()
+def update_rule(
+    rule_id: int,
+    payload: RebalanceRuleUpdate,
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    rule = (
+        db.query(RebalanceRule)
+        .filter(RebalanceRule.id == rule_id, RebalanceRule.account_id == account_id)
+        .first()
+    )
     if not rule:
         raise HTTPException(status_code=404, detail="规则不存在")
     data = payload.model_dump(exclude_unset=True)
@@ -881,14 +1122,22 @@ def update_rule(rule_id: int, payload: RebalanceRuleUpdate, db: Session = Depend
     db.add(rule)
     db.commit()
     db.refresh(rule)
-    asset_map = {a.id: a for a in db.query(Asset).all()}
-    group_map = {g.id: g for g in db.query(AssetGroup).all()}
+    asset_map = {a.id: a for a in db.query(Asset).filter(Asset.account_id == account_id).all()}
+    group_map = {g.id: g for g in db.query(AssetGroup).filter(AssetGroup.account_id == account_id).all()}
     return _serialize_rule(rule, asset_map, group_map)
 
 
 @router.delete("/rules/{rule_id}")
-def delete_rule(rule_id: int, db: Session = Depends(get_db)):
-    rule = db.query(RebalanceRule).filter(RebalanceRule.id == rule_id).first()
+def delete_rule(
+    rule_id: int,
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    rule = (
+        db.query(RebalanceRule)
+        .filter(RebalanceRule.id == rule_id, RebalanceRule.account_id == account_id)
+        .first()
+    )
     if not rule:
         raise HTTPException(status_code=404, detail="规则不存在")
     db.delete(rule)
@@ -897,8 +1146,13 @@ def delete_rule(rule_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/rules/evaluate")
-def run_rule_evaluation(force: bool = True, rule_id: int | None = None, db: Session = Depends(get_db)):
-    alerts = evaluate_rebalance_rules(db, force_check=force, rule_id=rule_id)
+def run_rule_evaluation(
+    force: bool = True,
+    rule_id: int | None = None,
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    alerts = evaluate_rebalance_rules(db, force_check=force, rule_id=rule_id, account_id=account_id)
     return {"triggered_count": len(alerts), "alerts": alerts}
 
 
@@ -956,13 +1210,27 @@ def test_webhook(channel_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/alerts", response_model=list[AlertLogOut])
-def list_alerts(limit: int = Query(50, le=200), db: Session = Depends(get_db)):
-    return db.query(AlertLog).order_by(AlertLog.created_at.desc()).limit(limit).all()
+def list_alerts(
+    limit: int = Query(50, le=200),
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    return (
+        db.query(AlertLog)
+        .filter(AlertLog.account_id == account_id)
+        .order_by(AlertLog.created_at.desc())
+        .limit(limit)
+        .all()
+    )
 
 
 @router.post("/alerts/{alert_id}/read")
-def mark_alert_read(alert_id: int, db: Session = Depends(get_db)):
-    a = db.query(AlertLog).filter(AlertLog.id == alert_id).first()
+def mark_alert_read(
+    alert_id: int,
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    a = db.query(AlertLog).filter(AlertLog.id == alert_id, AlertLog.account_id == account_id).first()
     if a:
         a.is_read = True
         db.commit()
@@ -970,8 +1238,13 @@ def mark_alert_read(alert_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/alerts/read-all")
-def mark_all_alerts_read(db: Session = Depends(get_db)):
-    db.query(AlertLog).filter(AlertLog.is_read.is_(False)).update({"is_read": True})
+def mark_all_alerts_read(
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    db.query(AlertLog).filter(
+        AlertLog.account_id == account_id, AlertLog.is_read.is_(False)
+    ).update({"is_read": True})
     db.commit()
     return {"ok": True}
 
@@ -1036,13 +1309,18 @@ def export_backtest_csv(payload: BacktestRequest, db: Session = Depends(get_db))
 
 
 @router.get("/groups")
-def list_groups(db: Session = Depends(get_db)):
-    return enrich_groups(db)
+def list_groups(account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
+    return enrich_groups(db, account_id=account_id)
 
 
 @router.post("/groups")
-def create_group(payload: AssetGroupCreate, db: Session = Depends(get_db)):
+def create_group(
+    payload: AssetGroupCreate,
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
     group = AssetGroup(
+        account_id=account_id,
         name=payload.name.strip(),
         description=payload.description.strip() if payload.description else None,
         color=payload.color or "#4F46E5",
@@ -1053,19 +1331,25 @@ def create_group(payload: AssetGroupCreate, db: Session = Depends(get_db)):
 
     unique_ids = list(dict.fromkeys(payload.asset_ids))
     if unique_ids:
-        valid_ids = [a.id for a in db.query(Asset.id).filter(Asset.id.in_(unique_ids)).all()]
+        valid_ids = [
+            a.id
+            for a in db.query(Asset.id)
+            .filter(Asset.account_id == account_id, Asset.id.in_(unique_ids))
+            .all()
+        ]
         for aid in valid_ids:
             db.add(AssetGroupMember(group_id=group.id, asset_id=aid))
 
-        # 若开启同步加入首页「资产配置与偏离」，自动添加该组合并替换其成员单品，避免重复统计
         if payload.sync_to_allocation:
             db.query(AllocationItem).filter(
+                AllocationItem.account_id == account_id,
                 AllocationItem.item_type == "asset",
                 AllocationItem.asset_id.in_(valid_ids),
             ).delete(synchronize_session=False)
-            max_order = db.query(AllocationItem).count()
+            max_order = db.query(AllocationItem).filter(AllocationItem.account_id == account_id).count()
             db.add(
                 AllocationItem(
+                    account_id=account_id,
                     item_type="group",
                     group_id=group.id,
                     target_weight=payload.target_weight,
@@ -1074,9 +1358,10 @@ def create_group(payload: AssetGroupCreate, db: Session = Depends(get_db)):
                 )
             )
     elif payload.sync_to_allocation:
-        max_order = db.query(AllocationItem).count()
+        max_order = db.query(AllocationItem).filter(AllocationItem.account_id == account_id).count()
         db.add(
             AllocationItem(
+                account_id=account_id,
                 item_type="group",
                 group_id=group.id,
                 target_weight=payload.target_weight,
@@ -1086,15 +1371,20 @@ def create_group(payload: AssetGroupCreate, db: Session = Depends(get_db)):
         )
 
     db.commit()
-    for g in enrich_groups(db):
+    for g in enrich_groups(db, account_id=account_id):
         if g["id"] == group.id:
             return g
     raise HTTPException(status_code=500, detail="创建组合失败")
 
 
 @router.patch("/groups/{group_id}")
-def update_group(group_id: int, payload: AssetGroupUpdate, db: Session = Depends(get_db)):
-    group = db.query(AssetGroup).filter(AssetGroup.id == group_id).first()
+def update_group(
+    group_id: int,
+    payload: AssetGroupUpdate,
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    group = db.query(AssetGroup).filter(AssetGroup.id == group_id, AssetGroup.account_id == account_id).first()
     if not group:
         raise HTTPException(status_code=404, detail="投资组合不存在")
 
@@ -1107,14 +1397,22 @@ def update_group(group_id: int, payload: AssetGroupUpdate, db: Session = Depends
         db.query(AssetGroupMember).filter(AssetGroupMember.group_id == group.id).delete()
         unique_ids = list(dict.fromkeys(asset_ids))
         if unique_ids:
-            valid_ids = [a.id for a in db.query(Asset.id).filter(Asset.id.in_(unique_ids)).all()]
+            valid_ids = [
+                a.id
+                for a in db.query(Asset.id)
+                .filter(Asset.account_id == account_id, Asset.id.in_(unique_ids))
+                .all()
+            ]
             for aid in valid_ids:
                 db.add(AssetGroupMember(group_id=group.id, asset_id=aid))
 
-    # 同步更新首页配置项中的组合目标权重与颜色
     alloc_row = (
         db.query(AllocationItem)
-        .filter(AllocationItem.item_type == "group", AllocationItem.group_id == group.id)
+        .filter(
+            AllocationItem.account_id == account_id,
+            AllocationItem.item_type == "group",
+            AllocationItem.group_id == group.id,
+        )
         .first()
     )
     if alloc_row:
@@ -1125,19 +1423,25 @@ def update_group(group_id: int, payload: AssetGroupUpdate, db: Session = Depends
 
     db.add(group)
     db.commit()
-    for g in enrich_groups(db):
+    for g in enrich_groups(db, account_id=account_id):
         if g["id"] == group.id:
             return g
     raise HTTPException(status_code=404, detail="投资组合不存在")
 
 
 @router.delete("/groups/{group_id}")
-def delete_group(group_id: int, db: Session = Depends(get_db)):
-    group = db.query(AssetGroup).filter(AssetGroup.id == group_id).first()
+def delete_group(
+    group_id: int,
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    group = db.query(AssetGroup).filter(AssetGroup.id == group_id, AssetGroup.account_id == account_id).first()
     if not group:
         raise HTTPException(status_code=404, detail="投资组合不存在")
     db.query(AllocationItem).filter(
-        AllocationItem.item_type == "group", AllocationItem.group_id == group.id
+        AllocationItem.account_id == account_id,
+        AllocationItem.item_type == "group",
+        AllocationItem.group_id == group.id,
     ).delete()
     db.delete(group)
     db.commit()
@@ -1148,49 +1452,71 @@ def delete_group(group_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/allocations")
-def list_allocations(db: Session = Depends(get_db)):
-    assets = enrich_assets(db)
-    groups = enrich_groups(db, assets)
-    return get_custom_allocations(db, assets, groups)
+def list_allocations(account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
+    assets = enrich_assets(db, account_id=account_id)
+    groups = enrich_groups(db, assets, account_id=account_id)
+    return get_custom_allocations(db, assets, groups, account_id=account_id)
 
 
 @router.post("/allocations")
-def add_allocation_item(payload: AllocationItemCreate, db: Session = Depends(get_db)):
+def add_allocation_item(
+    payload: AllocationItemCreate,
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
     if payload.item_type == "group":
         if not payload.group_id:
             raise HTTPException(status_code=400, detail="请选择要添加的投资组合")
-        group = db.query(AssetGroup).filter(AssetGroup.id == payload.group_id).first()
+        group = (
+            db.query(AssetGroup)
+            .filter(AssetGroup.id == payload.group_id, AssetGroup.account_id == account_id)
+            .first()
+        )
         if not group:
             raise HTTPException(status_code=404, detail="投资组合不存在")
         dup = (
             db.query(AllocationItem)
-            .filter(AllocationItem.item_type == "group", AllocationItem.group_id == group.id)
+            .filter(
+                AllocationItem.account_id == account_id,
+                AllocationItem.item_type == "group",
+                AllocationItem.group_id == group.id,
+            )
             .first()
         )
         if dup:
             raise HTTPException(status_code=400, detail="该投资组合已在配置面板中")
         item = AllocationItem(
+            account_id=account_id,
             item_type="group",
             group_id=group.id,
             target_weight=payload.target_weight if payload.target_weight is not None else group.target_weight,
             color=payload.color or group.color,
-            sort_order=db.query(AllocationItem).count(),
+            sort_order=db.query(AllocationItem).filter(AllocationItem.account_id == account_id).count(),
         )
     else:
         if not payload.asset_id:
             raise HTTPException(status_code=400, detail="请选择要添加的产品")
-        asset = db.query(Asset).filter(Asset.id == payload.asset_id).first()
+        asset = (
+            db.query(Asset)
+            .filter(Asset.id == payload.asset_id, Asset.account_id == account_id)
+            .first()
+        )
         if not asset:
             raise HTTPException(status_code=404, detail="产品不存在")
         dup = (
             db.query(AllocationItem)
-            .filter(AllocationItem.item_type == "asset", AllocationItem.asset_id == asset.id)
+            .filter(
+                AllocationItem.account_id == account_id,
+                AllocationItem.item_type == "asset",
+                AllocationItem.asset_id == asset.id,
+            )
             .first()
         )
         if dup:
             raise HTTPException(status_code=400, detail="该产品已在配置面板中")
-        idx = db.query(AllocationItem).count()
+        idx = db.query(AllocationItem).filter(AllocationItem.account_id == account_id).count()
         item = AllocationItem(
+            account_id=account_id,
             item_type="asset",
             asset_id=asset.id,
             target_weight=payload.target_weight if payload.target_weight is not None else asset.target_weight,
@@ -1200,66 +1526,89 @@ def add_allocation_item(payload: AllocationItemCreate, db: Session = Depends(get
 
     db.add(item)
     db.commit()
-    return get_custom_allocations(db)
+    return get_custom_allocations(db, account_id=account_id)
 
 
 @router.patch("/allocations/{item_id}")
-def update_allocation_item(item_id: int, payload: AllocationItemUpdate, db: Session = Depends(get_db)):
-    item = db.query(AllocationItem).filter(AllocationItem.id == item_id).first()
+def update_allocation_item(
+    item_id: int,
+    payload: AllocationItemUpdate,
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    item = (
+        db.query(AllocationItem)
+        .filter(AllocationItem.id == item_id, AllocationItem.account_id == account_id)
+        .first()
+    )
     if not item:
         raise HTTPException(status_code=404, detail="配置项不存在")
     data = payload.model_dump(exclude_unset=True)
     for k, v in data.items():
         setattr(item, k, v)
-    # 同步回写目标权重到对应组合或单资产，保持全局规划一致
     if "target_weight" in data and data["target_weight"] is not None:
         if item.item_type == "group" and item.group_id:
-            g = db.query(AssetGroup).filter(AssetGroup.id == item.group_id).first()
+            g = db.query(AssetGroup).filter(AssetGroup.id == item.group_id, AssetGroup.account_id == account_id).first()
             if g:
                 g.target_weight = data["target_weight"]
         elif item.item_type == "asset" and item.asset_id:
-            a = db.query(Asset).filter(Asset.id == item.asset_id).first()
+            a = db.query(Asset).filter(Asset.id == item.asset_id, Asset.account_id == account_id).first()
             if a:
                 a.target_weight = data["target_weight"]
     db.commit()
-    return get_custom_allocations(db)
+    return get_custom_allocations(db, account_id=account_id)
 
 
 @router.delete("/allocations/{item_id}")
-def delete_allocation_item(item_id: int, db: Session = Depends(get_db)):
-    item = db.query(AllocationItem).filter(AllocationItem.id == item_id).first()
+def delete_allocation_item(
+    item_id: int,
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    item = (
+        db.query(AllocationItem)
+        .filter(AllocationItem.id == item_id, AllocationItem.account_id == account_id)
+        .first()
+    )
     if not item:
         raise HTTPException(status_code=404, detail="配置项不存在")
     db.delete(item)
     db.commit()
-    return get_custom_allocations(db)
+    return get_custom_allocations(db, account_id=account_id)
 
 
 @router.post("/allocations/reset")
-def reset_allocations(db: Session = Depends(get_db)):
-    db.query(AllocationItem).delete()
+def reset_allocations(account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
+    db.query(AllocationItem).filter(AllocationItem.account_id == account_id).delete()
     db.commit()
-    bootstrap_default_allocations(db)
-    return get_custom_allocations(db)
+    bootstrap_default_allocations(db, account_id=account_id)
+    return get_custom_allocations(db, account_id=account_id)
 
 
-# ---------------- System Reset / Demo ----------------
+# ---------------- System Reset / Demo (仅重置当前账户，不影响其它账户) ----------------
 
 
 @router.post("/system/reset")
-def reset_system(seed_demo: bool = False, db: Session = Depends(get_db)):
-    db.query(AlertLog).delete()
-    db.query(AllocationItem).delete()
-    db.query(AssetGroupMember).delete()
-    db.query(AssetGroup).delete()
-    db.query(Transaction).delete()
-    db.query(PriceHistory).delete()
-    db.query(RebalanceRule).delete()
-    db.query(SyncLog).delete()
-    db.query(Asset).delete()
+def reset_system(
+    seed_demo: bool = False,
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    asset_ids = [a.id for a in db.query(Asset.id).filter(Asset.account_id == account_id).all()]
+    group_ids = [g.id for g in db.query(AssetGroup.id).filter(AssetGroup.account_id == account_id).all()]
+    db.query(AlertLog).filter(AlertLog.account_id == account_id).delete(synchronize_session=False)
+    db.query(AllocationItem).filter(AllocationItem.account_id == account_id).delete(synchronize_session=False)
+    if group_ids:
+        db.query(AssetGroupMember).filter(AssetGroupMember.group_id.in_(group_ids)).delete(synchronize_session=False)
+    db.query(AssetGroup).filter(AssetGroup.account_id == account_id).delete(synchronize_session=False)
+    if asset_ids:
+        db.query(Transaction).filter(Transaction.asset_id.in_(asset_ids)).delete(synchronize_session=False)
+        db.query(PriceHistory).filter(PriceHistory.asset_id.in_(asset_ids)).delete(synchronize_session=False)
+    db.query(RebalanceRule).filter(RebalanceRule.account_id == account_id).delete(synchronize_session=False)
+    db.query(Asset).filter(Asset.account_id == account_id).delete(synchronize_session=False)
     db.commit()
     if seed_demo:
-        res = seed_demo_data(db, fetch_live=True)
-        bootstrap_default_allocations(db)
+        res = seed_demo_data(db, fetch_live=True, account_id=account_id)
+        bootstrap_default_allocations(db, account_id=account_id)
         return res
-    return {"reset": True, "seeded": False}
+    return {"reset": True, "seeded": False, "account_id": account_id}

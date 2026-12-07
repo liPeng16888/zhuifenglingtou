@@ -190,6 +190,7 @@ def execute_auto_dca(
     target_date: date | None = None,
     notify_webhook: bool = True,
     force_asset_id: int | None = None,
+    account_id: int | None = None,
 ) -> dict[str, Any]:
     """
     执行到期自动定投记账：
@@ -202,6 +203,8 @@ def execute_auto_dca(
     now = datetime.now()
 
     q = db.query(Asset)
+    if account_id is not None:
+        q = q.filter(Asset.account_id == account_id)
     if force_asset_id is not None:
         q = q.filter(Asset.id == force_asset_id)
     else:
@@ -289,7 +292,7 @@ def execute_auto_dca(
         else:
             fee = round(due_amount * fee_rate / 100.0, 2)
             net_amount = max(0.0, due_amount - fee)
-            shares = round((net_amount if asset.asset_type == "otc_fund" else due_amount) / price, 6)
+            shares = round((net_amount if asset.asset_type == "otc_fund" else due_amount) / price, 8)
             tx_price = round(price, 4)
             tx_status = "confirmed"
             tx_confirm_date = None
@@ -366,6 +369,7 @@ def execute_auto_dca(
 
         db.add(
             AlertLog(
+                account_id=account_id or (candidates[0].account_id if candidates else 1),
                 severity="warning" if (skipped and not recorded) else "info",
                 title=title,
                 message=msg,
@@ -464,14 +468,23 @@ def settle_pending_transactions(
     asset_id: int | None = None,
     notify_webhook: bool = True,
     allow_remote_fetch: bool = True,
+    account_id: int | None = None,
 ) -> dict[str, Any]:
     """
     自动巡检所有「在途 / 待确认 (status == 'pending')」的买入/定投流水：
     一旦对应确认净值日（如 QDII T+2）的正式净值公布入库，自动按优惠申购费换算确认份额并转为 confirmed。
     """
+    aq = db.query(Asset)
+    if account_id is not None:
+        aq = aq.filter(Asset.account_id == account_id)
+    asset_map = {a.id: a for a in aq.all()}
+    if not asset_map:
+        return {"settled_count": 0, "remaining_pending": 0, "settled": []}
+
     q = db.query(Transaction).filter(
         Transaction.status == "pending",
         Transaction.tx_type.in_(["buy", "dca", "rebalance_buy"]),
+        Transaction.asset_id.in_(list(asset_map.keys())),
     )
     if asset_id is not None:
         q = q.filter(Transaction.asset_id == asset_id)
@@ -480,7 +493,6 @@ def settle_pending_transactions(
     if not pending_txs:
         return {"settled_count": 0, "remaining_pending": 0, "settled": []}
 
-    asset_map = {a.id: a for a in db.query(Asset).all()}
     settled: list[dict[str, Any]] = []
     remaining = 0
 
@@ -499,7 +511,7 @@ def settle_pending_transactions(
         fee_rate = _estimate_dca_fee_rate(asset)
         fee = tx.fee if (tx.fee and tx.fee > 0) else round(tx.amount * fee_rate / 100.0, 2)
         net_amount = max(0.0, tx.amount - fee)
-        shares = round((net_amount if asset.asset_type == "otc_fund" else tx.amount) / official_nav, 6)
+        shares = round((net_amount if asset.asset_type == "otc_fund" else tx.amount) / official_nav, 8)
 
         tx.price = round(official_nav, 4)
         tx.shares = shares
@@ -535,6 +547,7 @@ def settle_pending_transactions(
             wh_status, wh_detail = _dispatch_to_webhooks(db, title, msg, suggestion)
             db.add(
                 AlertLog(
+                    account_id=account_id or (asset_map[settled[0]["asset_id"]].account_id if settled else 1),
                     severity="info",
                     title=title,
                     message=msg,
@@ -553,7 +566,11 @@ def settle_pending_transactions(
     }
 
 
-def apply_initial_holdings(db: Session, items: list[dict[str, Any]]) -> dict[str, Any]:
+def apply_initial_holdings(
+    db: Session,
+    items: list[dict[str, Any]],
+    account_id: int | None = None,
+) -> dict[str, Any]:
     """
     期初持仓快捷录入 / 校准（完美兼容 QDII 在途待确认资金）：
     - mv_profit: 当前市值 + 持有收益(元)（若填了在途待确认金额，自动扣除在途金额后再反算已确认份额）
@@ -565,7 +582,10 @@ def apply_initial_holdings(db: Session, items: list[dict[str, Any]]) -> dict[str
     default_init_dt = datetime.now() - timedelta(days=30)
 
     for raw in items:
-        asset = db.query(Asset).filter(Asset.id == raw["asset_id"]).first()
+        aq = db.query(Asset).filter(Asset.id == raw["asset_id"])
+        if account_id is not None:
+            aq = aq.filter(Asset.account_id == account_id)
+        asset = aq.first()
         if not asset:
             raise ValueError(f"未找到 ID={raw['asset_id']} 对应的产品")
 
@@ -653,7 +673,7 @@ def apply_initial_holdings(db: Session, items: list[dict[str, Any]]) -> dict[str
                     asset_id=asset.id,
                     tx_type="buy",
                     tx_date=tx_date,
-                    shares=round(shares, 6),
+                    shares=round(shares, 8),
                     price=round(avg_cost, 6),
                     amount=round(confirmed_cost_basis, 2),
                     fee=0.0,
@@ -688,7 +708,7 @@ def apply_initial_holdings(db: Session, items: list[dict[str, Any]]) -> dict[str
             "asset_id": asset.id,
             "code": asset.code,
             "name": asset.name,
-            "shares": round(shares, 6),
+            "shares": round(shares, 8),
             "avg_cost": round(avg_cost, 4),
             "cost_basis": round(confirmed_cost_basis + pending_total, 2),
             "pending_amount": pending_total,

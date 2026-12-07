@@ -21,7 +21,7 @@ import type {
   RebalancePlan,
   RebalanceRule,
 } from "@/lib/types";
-import { ASSET_TYPE_META, fmtCNY, fmtPct } from "@/lib/format";
+import { ASSET_TYPE_META, fmtCNY, fmtPct, fmtShares, getShareUnit } from "@/lib/format";
 import { useAppTheme } from "@/components/ThemeProvider";
 import { MonitorRuleModal } from "@/components/MonitorRuleModal";
 import { GroupedRuleList } from "@/components/GroupedRuleList";
@@ -645,7 +645,9 @@ export default function RebalancePage() {
                           </div>
                           {act.trade_amount > 0 && (
                             <div className="text-[10px] text-slate-400">
-                              约 {act.estimated_shares.toFixed(2)} 份 · 费 {fmtCNY(act.estimated_fee)}
+                              约 {fmtShares(act.estimated_shares, act.asset_type === "group" ? "otc_fund" : act.asset_type)}{" "}
+                              {getShareUnit(act.asset_type === "group" ? "otc_fund" : act.asset_type, act.code)} · 费{" "}
+                              {fmtCNY(act.estimated_fee)}
                             </div>
                           )}
                         </td>

@@ -2,19 +2,23 @@
 
 import React, { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { ClipboardCheck, X, Check, Info, Clock } from "lucide-react";
+import { ClipboardCheck, X, Check, Info, Clock, Plus } from "lucide-react";
 import { api } from "@/lib/api";
 import type { Asset } from "@/lib/types";
-import { ASSET_TYPE_META, fmtCNY } from "@/lib/format";
+import { ASSET_TYPE_META, fmtCNY, fmtShares, getShareUnit } from "@/lib/format";
 import { useAppTheme } from "./ThemeProvider";
 
 type InputMode = "mv_profit" | "mv_return_pct" | "shares_cost";
 
+interface PendingEntry {
+  amount: string;
+  navDate: string;
+}
+
 interface RowInput {
   v1: string; // current_value 或 shares
   v2: string; // profit_amount 或 return_pct 或 avg_cost
-  pending: string; // 在途/待确认金额 (CNY)
-  pendingDate: string; // 在途确认净值日 (YYYY-MM-DD)
+  pendingEntries: PendingEntry[]; // 支持同一产品多笔不同日期的在途待确认申购
 }
 
 interface InitialHoldingModalProps {
@@ -48,24 +52,39 @@ export function InitialHoldingModal({
     ? assets.filter((a) => a.id === focusAssetId)
     : assets;
 
+  const emptyRow = (): RowInput => ({
+    v1: "",
+    v2: "",
+    pendingEntries: [{ amount: "", navDate: todayStr }],
+  });
+
   useEffect(() => {
     if (!open) return;
     const init: Record<number, RowInput> = {};
     for (const a of visibleAssets) {
       if (focusAssetId && (a.market_value > 0 || (a.pending_amount ?? 0) > 0)) {
         init[a.id] = {
-          v1: a.holding_shares > 0 ? String(Number(a.holding_shares.toFixed(4))) : "",
+          v1:
+            a.holding_shares > 0
+              ? a.holding_shares.toFixed(8).replace(/\.?0+$/, "")
+              : "",
           v2: a.avg_cost > 0 ? String(Number(a.avg_cost.toFixed(4))) : "",
-          pending: (a.pending_amount ?? 0) > 0 ? String(Number((a.pending_amount ?? 0).toFixed(2))) : "",
-          pendingDate: todayStr,
+          pendingEntries: [
+            {
+              amount:
+                (a.pending_amount ?? 0) > 0
+                  ? String(Number((a.pending_amount ?? 0).toFixed(2)))
+                  : "",
+              navDate: todayStr,
+            },
+          ],
         };
       } else {
-        init[a.id] = { v1: "", v2: "", pending: "", pendingDate: todayStr };
+        init[a.id] = emptyRow();
       }
     }
     setRows(init);
-    // 单个产品若为场外/QDII默认「份额+成本价」，批量也可自由切换
-    setMode(focusAssetId ? "shares_cost" : "mv_profit");
+    setMode(focusAssetId ? "shares_cost" : "shares_cost");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, focusAssetId]);
 
@@ -74,13 +93,16 @@ export function InitialHoldingModal({
     if (focusAssetId && visibleAssets.length === 1) {
       const a = visibleAssets[0];
       setRows((prev) => {
-        const cur = prev[a.id] || { v1: "", v2: "", pending: "", pendingDate: todayStr };
+        const cur = prev[a.id] || emptyRow();
         if (nextMode === "shares_cost") {
           return {
             ...prev,
             [a.id]: {
               ...cur,
-              v1: a.holding_shares > 0 ? String(Number(a.holding_shares.toFixed(4))) : "",
+              v1:
+                a.holding_shares > 0
+                  ? a.holding_shares.toFixed(8).replace(/\.?0+$/, "")
+                  : "",
               v2: a.avg_cost > 0 ? String(Number(a.avg_cost.toFixed(4))) : "",
             },
           };
@@ -107,20 +129,77 @@ export function InitialHoldingModal({
     }
   };
 
-  const setCell = (assetId: number, field: keyof RowInput, val: string) => {
+  const setCell = (assetId: number, field: "v1" | "v2", val: string) => {
     setRows((prev) => ({
       ...prev,
       [assetId]: {
-        ...(prev[assetId] || { v1: "", v2: "", pending: "", pendingDate: todayStr }),
+        ...(prev[assetId] || emptyRow()),
         [field]: val,
       },
     }));
   };
 
+  const updatePendingEntry = (
+    assetId: number,
+    idx: number,
+    patch: Partial<PendingEntry>
+  ) => {
+    setRows((prev) => {
+      const cur = prev[assetId] || emptyRow();
+      const nextEntries = cur.pendingEntries.map((item, i) =>
+        i === idx ? { ...item, ...patch } : item
+      );
+      return { ...prev, [assetId]: { ...cur, pendingEntries: nextEntries } };
+    });
+  };
+
+  const addPendingEntry = (assetId: number) => {
+    setRows((prev) => {
+      const cur = prev[assetId] || emptyRow();
+      const lastAmt = cur.pendingEntries[cur.pendingEntries.length - 1]?.amount || "";
+      return {
+        ...prev,
+        [assetId]: {
+          ...cur,
+          pendingEntries: [
+            ...cur.pendingEntries,
+            { amount: lastAmt, navDate: todayStr },
+          ],
+        },
+      };
+    });
+  };
+
+  const removePendingEntry = (assetId: number, idx: number) => {
+    setRows((prev) => {
+      const cur = prev[assetId] || emptyRow();
+      const filtered = cur.pendingEntries.filter((_, i) => i !== idx);
+      return {
+        ...prev,
+        [assetId]: {
+          ...cur,
+          pendingEntries:
+            filtered.length > 0 ? filtered : [{ amount: "", navDate: todayStr }],
+        },
+      };
+    });
+  };
+
+  const getValidPendingOrders = (r?: RowInput) => {
+    if (!r) return [];
+    return (r.pendingEntries || [])
+      .map((p) => ({
+        amount: parseFloat(p.amount),
+        navDate: p.navDate || todayStr,
+      }))
+      .filter((p) => !Number.isNaN(p.amount) && p.amount > 0);
+  };
+
   const computePreview = (a: Asset, r?: RowInput) => {
     if (!r) return null;
-    const pendingNum = r.pending ? parseFloat(r.pending) : 0;
-    const validPending = !Number.isNaN(pendingNum) && pendingNum > 0 ? pendingNum : 0;
+    const validOrders = getValidPendingOrders(r);
+    const validPending = validOrders.reduce((acc, p) => acc + p.amount, 0);
+    const pendingCount = validOrders.length;
     const hasV1 = r.v1 !== "" && !Number.isNaN(parseFloat(r.v1)) && parseFloat(r.v1) > 0;
 
     if (!hasV1 && validPending > 0) {
@@ -132,6 +211,7 @@ export function InitialHoldingModal({
         avgCost: 0,
         retPct: 0,
         pending: validPending,
+        pendingCount,
       };
     }
     if (!hasV1) return null;
@@ -143,7 +223,7 @@ export function InitialHoldingModal({
 
     if (mode === "mv_profit") {
       const confirmedMv = n1 - validPending;
-      if (confirmedMv < -0.01) return { error: "在途金额大于总市值" };
+      if (confirmedMv < -0.01) return { error: "在途总额大于总市值" };
       if (confirmedMv <= 0.005) {
         return {
           pendingOnly: true,
@@ -153,6 +233,7 @@ export function InitialHoldingModal({
           avgCost: 0,
           retPct: 0,
           pending: validPending,
+          pendingCount,
         };
       }
       if (curP <= 0) return { error: "缺少最新净值，请改用份额+成本价" };
@@ -168,12 +249,13 @@ export function InitialHoldingModal({
         avgCost: cost / shares,
         retPct,
         pending: validPending,
+        pendingCount,
       };
     }
 
     if (mode === "mv_return_pct") {
       const confirmedMv = n1 - validPending;
-      if (confirmedMv < -0.01) return { error: "在途金额大于总市值" };
+      if (confirmedMv < -0.01) return { error: "在途总额大于总市值" };
       if (confirmedMv <= 0.005) {
         return {
           pendingOnly: true,
@@ -183,6 +265,7 @@ export function InitialHoldingModal({
           avgCost: 0,
           retPct: 0,
           pending: validPending,
+          pendingCount,
         };
       }
       if (curP <= 0 || n2 <= -99.9) return null;
@@ -196,6 +279,7 @@ export function InitialHoldingModal({
         avgCost: cost / shares,
         retPct: n2,
         pending: validPending,
+        pendingCount,
       };
     }
 
@@ -212,14 +296,14 @@ export function InitialHoldingModal({
       avgCost: n2,
       retPct,
       pending: validPending,
+      pendingCount,
     };
   };
 
   const filledCount = visibleAssets.filter((a) => {
     const r = rows[a.id];
     if (!r) return false;
-    const pendingNum = r.pending ? parseFloat(r.pending) : 0;
-    const hasPending = !Number.isNaN(pendingNum) && pendingNum > 0;
+    const hasPending = getValidPendingOrders(r).length > 0;
     const hasV1 = r.v1 !== "" && parseFloat(r.v1) > 0;
     if (hasPending && !hasV1) return true;
     if (!hasV1) return false;
@@ -235,18 +319,23 @@ export function InitialHoldingModal({
     for (const a of visibleAssets) {
       const r = rows[a.id];
       if (!r) continue;
-      const pendingNum = r.pending ? parseFloat(r.pending) : 0;
-      const validPending = !Number.isNaN(pendingNum) && pendingNum > 0 ? pendingNum : 0;
+      const validOrders = getValidPendingOrders(r);
+      const pendingOrdersPayload =
+        validOrders.length > 0
+          ? validOrders.map((p) => ({
+              amount: p.amount,
+              nav_date: p.navDate,
+            }))
+          : undefined;
       const hasV1 = r.v1 !== "" && parseFloat(r.v1) > 0;
 
-      if (!hasV1 && validPending <= 0) continue;
+      if (!hasV1 && validOrders.length === 0) continue;
 
-      if (!hasV1 && validPending > 0) {
+      if (!hasV1 && validOrders.length > 0) {
         payloadItems.push({
           asset_id: a.id,
           input_mode: "pending_only",
-          pending_amount: validPending,
-          pending_nav_date: r.pendingDate || todayStr,
+          pending_orders: pendingOrdersPayload,
           init_date: dtIso,
           replace_existing: replaceExisting,
           note: "在途待确认申购（尚未确认份额）",
@@ -260,8 +349,7 @@ export function InitialHoldingModal({
           input_mode: "mv_profit",
           current_value: parseFloat(r.v1),
           profit_amount: r.v2 === "" ? 0 : parseFloat(r.v2),
-          pending_amount: validPending > 0 ? validPending : undefined,
-          pending_nav_date: validPending > 0 ? r.pendingDate || todayStr : undefined,
+          pending_orders: pendingOrdersPayload,
           init_date: dtIso,
           replace_existing: replaceExisting,
           note: "期初持仓快捷导入（按市值+收益）",
@@ -272,8 +360,7 @@ export function InitialHoldingModal({
           input_mode: "mv_return_pct",
           current_value: parseFloat(r.v1),
           return_pct: r.v2 === "" ? 0 : parseFloat(r.v2),
-          pending_amount: validPending > 0 ? validPending : undefined,
-          pending_nav_date: validPending > 0 ? r.pendingDate || todayStr : undefined,
+          pending_orders: pendingOrdersPayload,
           init_date: dtIso,
           replace_existing: replaceExisting,
           note: "期初持仓快捷导入（按市值+收益率）",
@@ -285,8 +372,7 @@ export function InitialHoldingModal({
           input_mode: "shares_cost",
           shares: parseFloat(r.v1),
           avg_cost: parseFloat(r.v2),
-          pending_amount: validPending > 0 ? validPending : undefined,
-          pending_nav_date: validPending > 0 ? r.pendingDate || todayStr : undefined,
+          pending_orders: pendingOrdersPayload,
           init_date: dtIso,
           replace_existing: replaceExisting,
           note: "期初持仓快捷导入（按份额+成本价）",
@@ -328,7 +414,7 @@ export function InitialHoldingModal({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 12 }}
             transition={{ type: "spring", stiffness: 420, damping: 32 }}
-            className="relative w-full max-w-4xl rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-2xl p-6 max-h-[90vh] overflow-y-auto"
+            className="relative w-full max-w-5xl rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-2xl p-6 max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-2.5">
@@ -340,7 +426,7 @@ export function InitialHoldingModal({
                     {focusAssetId ? "期初持仓快捷录入 / 校准" : "批量录入现有持仓与在途资金"}
                   </h3>
                   <p className="text-[11px] text-slate-500">
-                    支持已确认持仓与 QDII/场外基金「在途待确认资金」分开录入，正式净值公布后自动折算份额
+                    支持已确认持仓（含 BTC/ETH 8位小数精度）与同产品多笔不同日期的在途待确认申购分别录入
                   </p>
                 </div>
               </div>
@@ -394,59 +480,60 @@ export function InitialHoldingModal({
                 <div className="space-y-0.5">
                   {mode === "shares_cost" && (
                     <div>
-                      <strong>推荐用于 QDII / 场外基金</strong>：直接照抄天天基金的「全部份额」和「持仓成本单价」（完全不受 T+2 净值延迟影响）；若有尚未确认份额的在途申购，填入右侧<strong>「在途待确认」</strong>即可。
+                      <strong>推荐用于 QDII / 场外基金与加密货币</strong>：直接填入「全部份额 / 币数（支持 8 位小数）」与「持仓成本单价」；若同一基金有多笔不同日期的在途申购（如 4 号 ¥10、7 号 ¥10），点击右侧 <strong>+</strong> 号逐笔填写即可分别按各自净值日自动确认。
                     </div>
                   )}
                   {mode === "mv_profit" && (
                     <div>
-                      直接填入天天基金显示的<strong>「资产(元)」</strong>和<strong>「持仓收益(元)」</strong>；若该资产已包含待确认资金，填入右侧<strong>「在途待确认」</strong>后系统会自动先扣除在途金额再反算准确份额。
+                      填入天天基金的<strong>「资产(元)」</strong>和<strong>「持仓收益(元)」</strong>；右侧可点击 <strong>+</strong> 逐笔填入多笔在途待确认金额，系统自动先扣除全部在途总额再反算准确份额。
                     </div>
                   )}
                   {mode === "mv_return_pct" && (
                     <div>
-                      填入<strong>「当前总资产 (CNY)」</strong>与<strong>「持仓收益率 (%)」</strong>；若有在途资金同样填入右侧即可自动扣除。
+                      填入<strong>「当前总资产 (CNY)」</strong>与<strong>「持仓收益率 (%)」</strong>；右侧可逐笔添加多笔在途金额自动扣除。
                     </div>
                   )}
                   <div className="text-amber-700 dark:text-amber-300 flex items-center gap-1">
                     <Clock className="w-3 h-3 shrink-0" />
-                    <span>刚买入还没形成持仓（0 份额）的 QDII 基金：前两列留空，仅填「在途待确认」与申购日期即可入账，净值公布后自动折算份额！</span>
+                    <span>刚买入还没形成持仓（0 份额）的 QDII 基金：前两列留空，仅填「在途待确认」与对应申购净值日即可入账，净值公布后自动折算份额！</span>
                   </div>
                 </div>
               </div>
 
               {/* 批量录入表格 */}
-              <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-x-auto max-h-[46vh] overflow-y-auto">
+              <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-x-auto max-h-[48vh] overflow-y-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead className="sticky top-0 bg-slate-50 dark:bg-slate-900 z-10 border-b border-slate-200/70 dark:border-slate-800 text-[11px] text-slate-500">
                     <tr>
                       <th className="py-2.5 px-3">产品（最新净值/价）</th>
-                      <th className="py-2.5 px-2 w-28">
-                        {mode === "shares_cost" ? "已确认份额" : "当前总资产(¥)"}
+                      <th className="py-2.5 px-2 w-32">
+                        {mode === "shares_cost" ? "已确认份额/币数" : "当前总资产(¥)"}
                       </th>
-                      <th className="py-2.5 px-2 w-28">
+                      <th className="py-2.5 px-2 w-32">
                         {mode === "mv_profit"
                           ? "持仓收益(¥)"
                           : mode === "mv_return_pct"
                           ? "收益率(%)"
                           : "成本单价(¥)"}
                       </th>
-                      <th className="py-2.5 px-2 w-40">在途/待确认(¥) + 净值日</th>
-                      <th className="py-2.5 px-3 text-right">自动核算预览</th>
+                      <th className="py-2.5 px-2 min-w-[230px]">在途/待确认(¥) + 净值日（可多笔）</th>
+                      <th className="py-2.5 px-3 text-right min-w-[140px]">自动核算预览</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                     {visibleAssets.map((a) => {
                       const meta = ASSET_TYPE_META[a.asset_type];
-                      const r = rows[a.id] || { v1: "", v2: "", pending: "", pendingDate: todayStr };
+                      const r = rows[a.id] || emptyRow();
                       const prev = computePreview(a, r);
+                      const unit = getShareUnit(a.asset_type, a.code);
                       return (
-                        <tr key={a.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30">
+                        <tr key={a.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30 align-top">
                           <td className="py-2.5 px-3">
                             <div className="flex items-center gap-1.5">
                               <span className={`px-1.5 py-0.5 rounded text-[9px] font-semibold shrink-0 ${meta.bg}`}>
                                 {meta.short}
                               </span>
-                              <span className="font-semibold text-slate-800 dark:text-slate-100 truncate max-w-[160px]">
+                              <span className="font-semibold text-slate-800 dark:text-slate-100 truncate max-w-[155px]">
                                 {a.name}
                               </span>
                             </div>
@@ -458,9 +545,15 @@ export function InitialHoldingModal({
                           <td className="py-2 px-2">
                             <input
                               type="number"
-                              step="0.0001"
+                              step="any"
                               min="0"
-                              placeholder={mode === "shares_cost" ? "如 130.60" : "如 232.92"}
+                              placeholder={
+                                mode === "shares_cost"
+                                  ? a.asset_type === "crypto"
+                                    ? "如 0.00501084"
+                                    : "如 130.60"
+                                  : "如 232.92"
+                              }
                               value={r.v1}
                               onChange={(e) => setCell(a.id, "v1", e.target.value)}
                               className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 tabular-nums outline-none focus:border-indigo-500"
@@ -469,7 +562,7 @@ export function InitialHoldingModal({
                           <td className="py-2 px-2">
                             <input
                               type="number"
-                              step="0.0001"
+                              step="any"
                               placeholder={
                                 mode === "mv_profit"
                                   ? "如 2.92"
@@ -483,27 +576,58 @@ export function InitialHoldingModal({
                             />
                           </td>
                           <td className="py-2 px-2">
-                            <div className="flex items-center gap-1">
-                              <input
-                                type="number"
-                                step="0.01"
-                                min="0"
-                                aria-label={`${a.name}在途待确认金额`}
-                                placeholder="在途 ¥ 如 20"
-                                value={r.pending}
-                                onChange={(e) => setCell(a.id, "pending", e.target.value)}
-                                className="w-24 rounded-xl border border-amber-200 dark:border-amber-500/40 bg-amber-50/40 dark:bg-amber-500/10 px-2 py-1.5 tabular-nums outline-none focus:border-amber-500"
-                              />
-                              {r.pending && parseFloat(r.pending) > 0 && (
-                                <input
-                                  type="date"
-                                  aria-label={`${a.name}在途净值日`}
-                                  value={r.pendingDate}
-                                  onChange={(e) => setCell(a.id, "pendingDate", e.target.value)}
-                                  title="应按哪一天的净值确认份额"
-                                  className="w-[106px] rounded-lg border border-amber-200 dark:border-amber-500/40 bg-white dark:bg-slate-950 px-1.5 py-1 text-[10px] tabular-nums outline-none"
-                                />
-                              )}
+                            <div className="space-y-1.5">
+                              {r.pendingEntries.map((entry, idx) => {
+                                const hasAmt = entry.amount !== "" && parseFloat(entry.amount) > 0;
+                                return (
+                                  <div key={idx} className="flex items-center gap-1">
+                                    <input
+                                      type="number"
+                                      step="any"
+                                      min="0"
+                                      aria-label={`${a.name}在途金额-${idx + 1}`}
+                                      placeholder="在途 ¥"
+                                      value={entry.amount}
+                                      onChange={(e) =>
+                                        updatePendingEntry(a.id, idx, { amount: e.target.value })
+                                      }
+                                      className="w-20 rounded-xl border border-amber-200 dark:border-amber-500/40 bg-amber-50/40 dark:bg-amber-500/10 px-2 py-1.5 tabular-nums outline-none focus:border-amber-500"
+                                    />
+                                    {(hasAmt || r.pendingEntries.length > 1) && (
+                                      <input
+                                        type="date"
+                                        aria-label={`${a.name}在途净值日-${idx + 1}`}
+                                        value={entry.navDate}
+                                        onChange={(e) =>
+                                          updatePendingEntry(a.id, idx, { navDate: e.target.value })
+                                        }
+                                        title="该笔申购对应的确认净值日"
+                                        className="w-[106px] rounded-lg border border-amber-200 dark:border-amber-500/40 bg-white dark:bg-slate-950 px-1.5 py-1 text-[10px] tabular-nums outline-none"
+                                      />
+                                    )}
+                                    {idx === r.pendingEntries.length - 1 && (hasAmt || r.pendingEntries.length > 1) && (
+                                      <button
+                                        type="button"
+                                        onClick={() => addPendingEntry(a.id)}
+                                        title="再添加一笔不同日期的在途资金"
+                                        className="p-1 rounded-lg bg-amber-100/80 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300 hover:bg-amber-200/80 cursor-pointer shrink-0"
+                                      >
+                                        <Plus className="w-3 h-3" />
+                                      </button>
+                                    )}
+                                    {r.pendingEntries.length > 1 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => removePendingEntry(a.id, idx)}
+                                        title="移除此笔在途"
+                                        className="p-1 rounded-lg text-slate-400 hover:text-rose-500 cursor-pointer shrink-0"
+                                      >
+                                        <X className="w-3 h-3" />
+                                      </button>
+                                    )}
+                                  </div>
+                                );
+                              })}
                             </div>
                           </td>
                           <td className="py-2 px-3 text-right tabular-nums">
@@ -514,8 +638,9 @@ export function InitialHoldingModal({
                                 <div>
                                   <div className="font-semibold text-amber-600 dark:text-amber-400">
                                     仅在途 {fmtCNY(prev.pending)}
+                                    {prev.pendingCount > 1 ? ` (${prev.pendingCount}笔)` : ""}
                                   </div>
-                                  <div className="text-[10px] text-slate-400">待净值公布自动确认</div>
+                                  <div className="text-[10px] text-slate-400">待对应净值公布自动确认</div>
                                 </div>
                               ) : (
                                 <div>
@@ -524,11 +649,13 @@ export function InitialHoldingModal({
                                     {prev.retPct.toFixed(2)}%
                                   </div>
                                   <div className="text-[10px] text-slate-400">
-                                    {prev.shares.toFixed(2)} 份 @ ¥{prev.avgCost.toFixed(prev.avgCost < 20 ? 4 : 2)}
+                                    {fmtShares(prev.shares, a.asset_type)} {unit} @ ¥
+                                    {prev.avgCost.toFixed(prev.avgCost < 20 ? 4 : 2)}
                                     {prev.pending > 0 && (
                                       <span className="text-amber-600 dark:text-amber-400">
                                         {" "}
                                         + 在途 ¥{prev.pending.toFixed(2)}
+                                        {prev.pendingCount > 1 ? `(${prev.pendingCount}笔)` : ""}
                                       </span>
                                     )}
                                   </div>

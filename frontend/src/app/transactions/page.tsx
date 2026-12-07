@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Plus, Trash2, Filter, ClipboardCheck, CalendarClock, Pencil, Check, X, Clock, CheckCircle2 } from "lucide-react";
 import { api } from "@/lib/api";
 import type { Asset, TransactionItem } from "@/lib/types";
-import { fmtCNY, fmtDateTime, TX_TYPE_LABELS } from "@/lib/format";
+import { fmtCNY, fmtDateTime, fmtShares, TX_TYPE_LABELS } from "@/lib/format";
 import { useAppTheme } from "@/components/ThemeProvider";
 import { TransactionModal } from "@/components/TransactionModal";
 import { InitialHoldingModal } from "@/components/InitialHoldingModal";
@@ -396,7 +396,7 @@ export default function TransactionsPage() {
                         ) : isPending ? (
                           <span className="text-amber-600 dark:text-amber-400 text-[11px]">待折算</span>
                         ) : (
-                          tx.shares.toFixed(4)
+                          fmtShares(tx.shares, tx.asset_type)
                         )}
                       </td>
                       <td className="py-3 px-2 text-right font-semibold tabular-nums">

@@ -590,6 +590,11 @@ export default function DashboardPage() {
                         <div className={`text-[11px] font-medium ${getTrendColorClass(a.change_pct, cnColor)}`}>
                           {fmtPct(a.change_pct)}
                         </div>
+                        {a.last_synced_at && (
+                          <div className="text-[10px] text-slate-400 mt-0.5">
+                            更新 {fmtDateTime(a.last_synced_at)}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-2">
                         <div className="flex flex-wrap gap-1">

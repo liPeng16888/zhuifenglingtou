@@ -47,6 +47,7 @@ def calculate_rebalance_plan(
     cash_amount: float = 5000.0,
     min_trade_amount: float = 100.0,
     use_groups: bool = True,
+    account_id: int | None = None,
 ) -> dict[str, Any]:
     """
     测算调仓方案：
@@ -54,8 +55,8 @@ def calculate_rebalance_plan(
     - mode == 'cashflow': 现金流增量再平衡（仅用新增定投资金买低配，免卖出手续费）
     - use_groups == True: 自动将已建投资组合（AssetGroup）内的同品种产品仓位相加合并计算偏离与调仓金额
     """
-    items = enrich_assets(db)
-    groups = enrich_groups(db, items) if use_groups else []
+    items = enrich_assets(db, account_id=account_id)
+    groups = enrich_groups(db, items, account_id=account_id) if use_groups else []
     item_by_id = {i["id"]: i for i in items}
 
     warnings: list[str] = []
@@ -196,7 +197,8 @@ def calculate_rebalance_plan(
         post_val = max(0.0, item["market_value"] + signed_delta)
         post_weight = round(post_val / post_total * 100.0, 2) if post_total > 0 else 0.0
         exec_price = exec_item["price_cny"]
-        est_shares = round(trade_amt / exec_price, 4) if (exec_price > 0 and trade_amt > 0) else 0.0
+        share_digits = 8 if exec_item.get("asset_type") == "crypto" else 4
+        est_shares = round(trade_amt / exec_price, share_digits) if (exec_price > 0 and trade_amt > 0) else 0.0
 
         member_summaries = [
             {
@@ -651,41 +653,56 @@ def evaluate_rebalance_rules(
     limit_changes: list[dict[str, Any]] | None = None,
     fee_changes: list[dict[str, Any]] | None = None,
     rule_id: int | None = None,
+    account_id: int | None = None,
 ) -> list[dict[str, Any]]:
     """
-    巡检所有启用（或指定单条）的监控与调仓规则，支持单产品、多产品、合并品种（投资组合）及全局规则，
+    巡检所有启用（或指定单条）的监控与调仓规则，支持单产品、多产品、合并品种（投资组合）及多账户隔离，
     触发时写入 AlertLog 并通过 Webhook 推送。
     """
+    from app.models.models import Account
+
     q = db.query(RebalanceRule)
     if rule_id is not None:
         q = q.filter(RebalanceRule.id == rule_id)
     else:
         q = q.filter(RebalanceRule.enabled.is_(True))
+    if account_id is not None:
+        q = q.filter(RebalanceRule.account_id == account_id)
     rules = q.all()
     if not rules:
         return []
 
-    items = enrich_assets(db)
-    groups = enrich_groups(db, items)
-    item_by_id = {i["id"]: i for i in items}
-    group_by_id = {g["id"]: g for g in groups}
-    group_cand_by_id = {g["id"]: _group_to_rule_candidate(g) for g in groups}
-
-    # 已被投资组合纳管的产品 ID 集合（用于全局仓位偏离巡检时按合并品种汇总计算）
-    grouped_asset_ids: set[int] = set()
-    for g in groups:
-        grouped_asset_ids.update(g.get("asset_ids") or [])
-
-    # 仅按成员资产自身指标检查的规则类型（若规则绑定了组合，则自动展开为组内成员）
-    member_level_rule_types = {"price_target", "etf_premium", "fund_limit", "fee_change", "valuation_pe"}
-
+    acc_map = {a.id: a.name for a in db.query(Account).all()}
+    multi_acc = len(acc_map) > 1
     now = datetime.now()
     triggered_alerts: list[dict[str, Any]] = []
+
+    # 按账户分组缓存资产与投资组合，确保不同账户规则只评估自身账户的持仓
+    cache_by_acc: dict[int, tuple[list[dict[str, Any]], list[dict[str, Any]]]] = {}
+
+    def _get_acc_data(acc_id: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        if acc_id not in cache_by_acc:
+            acc_items = enrich_assets(db, account_id=acc_id)
+            acc_groups = enrich_groups(db, acc_items, account_id=acc_id)
+            cache_by_acc[acc_id] = (acc_items, acc_groups)
+        return cache_by_acc[acc_id]
+
+    member_level_rule_types = {"price_target", "etf_premium", "fund_limit", "fee_change", "valuation_pe"}
 
     for rule in rules:
         if not force_check and rule.last_triggered_at:
             if now - rule.last_triggered_at < timedelta(hours=rule.cooldown_hours or 24):
                 continue
+
+        rule_acc_id = rule.account_id or 1
+        items, groups = _get_acc_data(rule_acc_id)
+        item_by_id = {i["id"]: i for i in items}
+        group_by_id = {g["id"]: g for g in groups}
+        group_cand_by_id = {g["id"]: _group_to_rule_candidate(g) for g in groups}
+
+        grouped_asset_ids: set[int] = set()
+        for g in groups:
+            grouped_asset_ids.update(g.get("asset_ids") or [])
 
         t_asset_ids: list[int] = list(rule.target_asset_ids or [])
         if not t_asset_ids and rule.asset_id:
@@ -711,7 +728,6 @@ def evaluate_rebalance_rules(
                     candidates.append(item_by_id[aid])
                     seen_asset_ids.add(aid)
         else:
-            # 全局规则：仓位偏离若存在合并品种，优先按「合并品种 + 未归组单品」统一核算，避免重复或误报
             if rule.rule_type == "weight_deviation" and groups:
                 candidates = [group_cand_by_id[g["id"]] for g in groups] + [
                     it for it in items if it["id"] not in grouped_asset_ids
@@ -724,8 +740,11 @@ def evaluate_rebalance_rules(
         )
 
         if hit_title and hit_msg:
+            if multi_acc and rule_acc_id in acc_map:
+                hit_title = f"[{acc_map[rule_acc_id]}] {hit_title}"
             wh_status, wh_detail = _dispatch_to_webhooks(db, hit_title, hit_msg, hit_suggestion)
             alert = AlertLog(
+                account_id=rule_acc_id,
                 rule_id=rule.id,
                 asset_id=hit_asset_id,
                 severity=hit_severity,

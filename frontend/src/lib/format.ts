@@ -68,6 +68,31 @@ export function fmtPct(val: number | null | undefined, signed = true, digits = 2
   return `${sign}${val.toFixed(digits)}%`;
 }
 
+/**
+ * 智能份额格式化：
+ * - 加密货币（如 BTC/ETH）或小于 0.1 的极小份额自动保留最多 8 位有效小数（自动去除末尾多余 0），绝不四舍五入成 0.00
+ * - 普通基金 / ETF / A股 保留 2~4 位清晰小数
+ */
+export function fmtShares(val: number | null | undefined, assetType?: string | null): string {
+  if (val === null || val === undefined || Number.isNaN(val)) return "--";
+  if (val === 0) return "0";
+  const abs = Math.abs(val);
+  if (assetType === "crypto" || abs < 0.1) {
+    return val.toFixed(8).replace(/\.?0+$/, "");
+  }
+  if (abs < 10) {
+    return val.toFixed(4).replace(/0+$/, "").replace(/\.$/, ".00");
+  }
+  return val.toFixed(2);
+}
+
+export function getShareUnit(assetType?: string | null, code?: string | null): string {
+  if (assetType === "crypto") return (code || "币").toUpperCase();
+  if (assetType === "gold" && code && !/^\d+$/.test(code)) return "克";
+  if (assetType === "stock") return "股";
+  return "份";
+}
+
 export function fmtLimitAmount(amount: number | null | undefined, status?: string | null): string {
   if (status === "暂停申购") return "暂停申购";
   if (amount === null || amount === undefined) return "不限购";
