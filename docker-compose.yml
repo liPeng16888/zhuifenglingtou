@@ -1,0 +1,84 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: fluxinvest-postgres
+    restart: unless-stopped
+    # 安全加固：数据库仅在 Docker 内网访问，不暴露公网端口
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-fluxinvest}
+      POSTGRES_USER: ${POSTGRES_USER:-fluxinvest}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fluxinvest_secret_change_me}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-fluxinvest} -d ${POSTGRES_DB:-fluxinvest}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: fluxinvest-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # 安全加固：后端仅通过 Caddy 反向代理暴露 /api/*，不直接对外开 8000 端口
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-fluxinvest}:${POSTGRES_PASSWORD:-fluxinvest_secret_change_me}@postgres:5432/${POSTGRES_DB:-fluxinvest}
+      TZ: Asia/Shanghai
+      AUTO_SEED_DEMO: ${AUTO_SEED_DEMO:-false}
+      AUTH_ENABLED: ${AUTH_ENABLED:-true}
+      AUTH_USERNAME: ${AUTH_USERNAME:-admin}
+      AUTH_PASSWORD: ${AUTH_PASSWORD:-change_this_strong_password}
+      AUTH_SECRET: ${AUTH_SECRET:-change_this_random_64char_secret}
+      AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-true}
+      ENABLE_API_DOCS: ${ENABLE_API_DOCS:-false}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost,https://localhost}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        # 走 Caddy 同源反代 /api/*，无需单独暴露后端端口，彻底避免 HTTPS 混合内容和跨域问题
+        NEXT_PUBLIC_API_BASE: ""
+    container_name: fluxinvest-frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      TZ: Asia/Shanghai
+      NEXT_PUBLIC_API_BASE: ""
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: fluxinvest-caddy
+    restart: unless-stopped
+    depends_on:
+      - frontend
+      - backend
+    environment:
+      # 绑定域名（如 invest.example.com）后 Caddy 将自动申请并续期免费 HTTPS 证书
+      # 仅用 IP 测试时保持 :80 即可（并把 AUTH_COOKIE_SECURE 设为 false）
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  postgres_data:
+  caddy_data:
+  caddy_config:

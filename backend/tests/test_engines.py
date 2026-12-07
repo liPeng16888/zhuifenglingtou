@@ -1,0 +1,430 @@
+from datetime import date, datetime, timedelta
+import pandas as pd
+import numpy as np
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from app.core.database import Base
+from app.models.models import Asset, RebalanceRule, Transaction
+from app.schemas.schemas import BacktestAssetItem
+from app.services.backtest import simulate_portfolio
+from app.services.portfolio import compute_xirr, enrich_assets
+from app.services.rebalance import calculate_rebalance_plan, evaluate_rebalance_rules
+from app.services.webhook import _build_dingtalk_request, _build_feishu_payload, _build_wecom_payload
+
+
+def _make_memory_db():
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=engine)
+    Session = sessionmaker(bind=engine)
+    return Session()
+
+
+def test_xirr_positive_return():
+    t0 = datetime(2024, 1, 1)
+    t1 = datetime(2025, 1, 1)
+    xirr = compute_xirr([(t0, -10000.0), (t1, 11200.0)])
+    assert xirr is not None
+    assert 11.8 <= xirr <= 12.2
+
+
+def test_rebalance_cashflow_and_full():
+    db = _make_memory_db()
+    a1 = Asset(
+        code="510300", name="沪深300ETF", asset_type="etf",
+        target_weight=50.0, current_price=4.0, price_cny=4.0, premium_rate=0.05,
+        trade_commission_rate=0.01,
+    )
+    a2 = Asset(
+        code="518880", name="黄金ETF", asset_type="gold",
+        target_weight=50.0, current_price=7.0, price_cny=7.0, premium_rate=3.2,
+        trade_commission_rate=0.01,
+    )
+    db.add_all([a1, a2])
+    db.flush()
+
+    # a1 价值 8000 (80%), a2 价值 2000 (20%)
+    db.add(Transaction(asset_id=a1.id, tx_type="buy", tx_date=datetime(2025, 1, 1), shares=2000, price=4.0, amount=8000, fee=1))
+    db.add(Transaction(asset_id=a2.id, tx_type="buy", tx_date=datetime(2025, 1, 1), shares=2000 / 7.0, price=7.0, amount=2000, fee=1))
+    db.commit()
+
+    # 增量定投 4000 元应全部买低配的 a2
+    cf_plan = calculate_rebalance_plan(db, mode="cashflow", cash_amount=4000.0)
+    act_map = {x["code"]: x for x in cf_plan["actions"]}
+    assert act_map["518880"]["action"] == "buy"
+    assert abs(act_map["518880"]["trade_amount"] - 4000.0) < 1.0
+    assert act_map["510300"]["action"] == "hold"
+    assert any("溢价" in w for w in cf_plan["warnings"])
+
+    # 存量调仓应卖 3000 的 a1，买 3000 的 a2
+    full_plan = calculate_rebalance_plan(db, mode="full")
+    f_map = {x["code"]: x for x in full_plan["actions"]}
+    assert f_map["510300"]["action"] == "sell"
+    assert abs(f_map["510300"]["trade_amount"] - 3000.0) < 1.0
+    assert f_map["518880"]["action"] == "buy"
+    assert abs(f_map["518880"]["trade_amount"] - 3000.0) < 1.0
+
+
+def test_rule_evaluation_triggers_alerts():
+    db = _make_memory_db()
+    a1 = Asset(
+        code="513100", name="纳指ETF", asset_type="etf",
+        target_weight=20.0, current_price=2.2, price_cny=2.2, iopv=1.9, premium_rate=15.79,
+    )
+    a2 = Asset(
+        code="110011", name="易方达优质精选", asset_type="otc_fund",
+        target_weight=80.0, current_price=4.0, price_cny=4.0,
+        purchase_status="限大额", daily_limit_amount=10000.0,
+    )
+    db.add_all([a1, a2])
+    db.flush()
+    db.add(Transaction(asset_id=a1.id, tx_type="buy", tx_date=datetime(2025, 1, 1), shares=10000, price=2.2, amount=22000, fee=2))
+    db.add(Transaction(asset_id=a2.id, tx_type="buy", tx_date=datetime(2025, 1, 1), shares=2000, price=4.0, amount=8000, fee=12))
+    db.add(RebalanceRule(name="偏离5%", rule_type="weight_deviation", threshold_value=5.0, enabled=True))
+    db.add(RebalanceRule(name="高溢价2%", rule_type="etf_premium", threshold_value=2.0, enabled=True))
+    db.add(RebalanceRule(name="限购监控", rule_type="fund_limit", threshold_value=50000.0, enabled=True))
+    db.commit()
+
+    alerts = evaluate_rebalance_rules(db, force_check=True)
+    assert len(alerts) == 3
+
+
+def test_backtest_simulation_dca_and_rebalance():
+    idx = pd.date_range("2023-01-01", periods=365, freq="D")
+    rng = np.random.default_rng(42)
+    p1 = 100.0 * np.cumprod(1.0 + rng.normal(0.0005, 0.01, len(idx)))
+    p2 = 50.0 * np.cumprod(1.0 + rng.normal(0.0003, 0.006, len(idx)))
+    df = pd.DataFrame({"510300": p1, "518880": p2}, index=idx)
+
+    items = [
+        BacktestAssetItem(code="510300", name="沪深300ETF", asset_type="etf", weight=60, fee_rate=0.01),
+        BacktestAssetItem(code="518880", name="黄金ETF", asset_type="gold", weight=40, fee_rate=0.01),
+    ]
+    res = simulate_portfolio(
+        df=df,
+        assets=items,
+        strategy="dca",
+        initial_capital=10000.0,
+        periodic_amount=2000.0,
+        frequency="monthly",
+        rebalance_mode="quarterly",
+        rebalance_threshold=5.0,
+    )
+    assert res["metrics"]["total_invested"] > 30000.0
+    assert res["metrics"]["final_value"] > 0
+    assert res["metrics"]["rebalance_count"] >= 3
+    assert len(res["curve"]) > 20
+    assert len(res["breakdown"]) == 2
+
+
+def test_webhook_payload_builders():
+    feishu = _build_feishu_payload("测试标题", "测试内容", secret="my_secret")
+    assert feishu["msg_type"] == "interactive"
+    assert "sign" in feishu and "timestamp" in feishu
+
+    dt_url, dt_body = _build_dingtalk_request("https://oapi.dingtalk.com/robot/send?access_token=abc", "标题", "正文", secret="SEC123")
+    assert "sign=" in dt_url and "timestamp=" in dt_url
+    assert dt_body["msgtype"] == "markdown"
+
+    wc = _build_wecom_payload("标题", "正文")
+    assert wc["msgtype"] == "markdown"
+
+
+def test_historical_cache_zero_external_on_second_read(monkeypatch):
+    from app.services import market_data as md
+
+    db = _make_memory_db()
+    calls = []
+
+    def fake_fetch(code, asset_type, start_date, end_date):
+        calls.append((code, start_date, end_date))
+        return [
+            (date(2025, 1, 2), 4.01),
+            (date(2025, 1, 3), 4.05),
+            (date(2025, 1, 6), 4.08),
+            (date(2025, 1, 7), 4.10),
+            (date(2025, 1, 8), 4.12),
+        ]
+
+    monkeypatch.setattr(md, "fetch_historical_series", fake_fetch)
+
+    pts1, meta1 = md.get_cached_historical_series(db, "510300", "etf", date(2025, 1, 1), date(2025, 1, 8))
+    assert len(pts1) == 5
+    assert meta1["source"] == "full_fetch"
+    assert len(calls) == 1
+
+    # 第二次读取同区间必须 100% 命中本地缓存，0 次外部请求
+    pts2, meta2 = md.get_cached_historical_series(db, "510300", "etf", date(2025, 1, 2), date(2025, 1, 8))
+    assert len(pts2) == 5
+    assert meta2["source"] == "local_cache"
+    assert len(calls) == 1
+
+
+def test_advanced_monitoring_rules_and_webhook_dispatch(monkeypatch):
+    from app.models.models import WebhookChannel
+    from app.services import rebalance as rb
+
+    db = _make_memory_db()
+    sent_messages = []
+
+    def fake_send(channel, title, content):
+        sent_messages.append((channel.name, title, content))
+        return True, "HTTP 200 OK"
+
+    monkeypatch.setattr(rb, "send_webhook_message", fake_send)
+
+    btc = Asset(
+        code="BTC", name="比特币", asset_type="crypto", currency="USDT",
+        current_price=62000.0, price_cny=434000.0, change_pct=4.5, target_weight=10.0,
+    )
+    etf = Asset(
+        code="513100", name="纳指ETF", asset_type="etf",
+        current_price=2.16, price_cny=2.16, iopv=1.84, premium_rate=17.4, change_pct=-3.8, target_weight=20.0,
+    )
+    stock = Asset(
+        code="600519", name="贵州茅台", asset_type="stock",
+        current_price=1480.0, price_cny=1480.0, change_pct=0.5, pe_ttm=18.5, target_weight=20.0,
+    )
+    db.add_all([btc, etf, stock])
+    db.flush()
+
+    # 给 BTC 造一笔成本 300000 的持仓（浮盈 > +40%）
+    db.add(Transaction(asset_id=btc.id, tx_type="buy", tx_date=datetime(2025, 1, 1), shares=1.0, price=300000.0, amount=300000.0, fee=0))
+    db.add(WebhookChannel(name="飞书监控群", channel_type="feishu", webhook_url="https://example.com/hook", enabled=True))
+
+    db.add_all([
+        RebalanceRule(name="BTC突破6万刀", rule_type="price_target", asset_id=btc.id, compare_mode="gte", threshold_value=60000.0, price_unit="raw", custom_note="分批止盈10%"),
+        RebalanceRule(name="ETF溢价超出[-0.5%,2%]", rule_type="etf_premium", asset_id=etf.id, compare_mode="outside", threshold_min=-0.5, threshold_max=2.0),
+        RebalanceRule(name="单日大涨超4%", rule_type="daily_change", asset_id=btc.id, compare_mode="gte", threshold_value=4.0),
+        RebalanceRule(name="单日大跌超3%", rule_type="daily_change", asset_id=etf.id, compare_mode="lte", threshold_value=3.0),
+        RebalanceRule(name="持仓盈利超30%止盈", rule_type="pnl_pct", asset_id=btc.id, compare_mode="gte", threshold_value=30.0),
+        RebalanceRule(name="茅台PE低估<=20", rule_type="valuation_pe", asset_id=stock.id, compare_mode="lte", threshold_value=20.0),
+    ])
+    db.commit()
+
+    alerts = rb.evaluate_rebalance_rules(db, force_check=True)
+    assert len(alerts) == 6
+    assert len(sent_messages) == 6
+    assert all(a["webhook_status"] == "sent" for a in alerts)
+    assert any("分批止盈10%" in m[2] for m in sent_messages)
+
+
+def test_asset_group_aggregation_and_custom_allocations():
+    from app.models.models import AllocationItem, AssetGroup, AssetGroupMember
+    from app.services.portfolio import enrich_assets, enrich_groups, get_custom_allocations
+
+    db = _make_memory_db()
+    qdii1 = Asset(code="161130", name="易方达纳指LOF", asset_type="otc_fund", current_price=2.0, price_cny=2.0, target_weight=15.0)
+    qdii2 = Asset(code="513100", name="纳指ETF国泰", asset_type="etf", current_price=2.5, price_cny=2.5, target_weight=15.0)
+    gold = Asset(code="518880", name="华安黄金ETF", asset_type="gold", current_price=7.0, price_cny=7.0, target_weight=40.0)
+    db.add_all([qdii1, qdii2, gold])
+    db.flush()
+
+    db.add_all([
+        Transaction(asset_id=qdii1.id, tx_type="dca", tx_date=datetime(2025, 1, 1), shares=10000, price=1.8, amount=18000, fee=0),  # mv=20000
+        Transaction(asset_id=qdii2.id, tx_type="dca", tx_date=datetime(2025, 1, 1), shares=12000, price=2.0, amount=24000, fee=0),  # mv=30000
+        Transaction(asset_id=gold.id, tx_type="dca", tx_date=datetime(2025, 1, 1), shares=7142.857, price=6.0, amount=42857.14, fee=0),  # mv=50000
+    ])
+
+    grp = AssetGroup(name="纳指100组合", color="#4F46E5", target_weight=60.0)
+    db.add(grp)
+    db.flush()
+    db.add_all([
+        AssetGroupMember(group_id=grp.id, asset_id=qdii1.id),
+        AssetGroupMember(group_id=grp.id, asset_id=qdii2.id),
+    ])
+    db.add_all([
+        AllocationItem(item_type="group", group_id=grp.id, target_weight=60.0, sort_order=0),
+        AllocationItem(item_type="asset", asset_id=gold.id, target_weight=40.0, sort_order=1),
+    ])
+    db.commit()
+
+    assets = enrich_assets(db)
+    groups = enrich_groups(db, assets)
+    assert len(groups) == 1
+    assert groups[0]["market_value"] == 50000.0
+    assert groups[0]["cost_basis"] == 42000.0
+    assert groups[0]["unrealized_pnl"] == 8000.0
+    assert groups[0]["member_count"] == 2
+
+    alloc = get_custom_allocations(db, assets, groups)
+    assert len(alloc["items"]) == 2
+    assert alloc["overlap_warning"] is None
+    assert abs(alloc["total_value"] - 100000.0) < 1.0
+    assert abs(alloc["items"][0]["actual_weight"] - 50.0) < 0.2
+    assert abs(alloc["items"][0]["deviation"] - (-10.0)) < 0.2
+
+
+def test_lock_purchase_fee_and_fee_change_webhook(monkeypatch):
+    from app.models.models import WebhookChannel
+    from app.services import market_data as md
+    from app.services import rebalance as rb
+
+    db = _make_memory_db()
+    sent = []
+    monkeypatch.setattr(rb, "send_webhook_message", lambda ch, t, c: (sent.append((t, c)) or True, "OK"))
+    monkeypatch.setattr(
+        md,
+        "fetch_otc_fund_detail",
+        lambda code: {
+            "name": "易方达优质精选混合(QDII)A",
+            "purchase_fee_origin": 1.50,
+            "purchase_fee_discount": 0.60,  # 模拟天天基金从 0.15% 调整为 0.60%
+            "management_fee": 1.00,         # 模拟管理费从 1.20% 降费至 1.00%
+            "custodian_fee": 0.20,
+            "service_fee": 0.0,
+            "holding_fee_total": 1.20,
+        },
+    )
+
+    fund = Asset(
+        code="110011",
+        name="易方达优质精选混合(QDII)A",
+        asset_type="otc_fund",
+        current_price=4.0,
+        price_cny=4.0,
+        purchase_fee_origin=1.50,
+        purchase_fee_discount=0.0,     # 用户自定义 0 折（超级转换）
+        lock_purchase_fee=True,
+        management_fee=1.20,
+        custodian_fee=0.20,
+        service_fee=0.0,
+        holding_fee_total=1.40,
+        extra_meta={"platform_purchase_fee": 0.15},
+        detail_synced_at=datetime(2026, 12, 1),
+    )
+    db.add(fund)
+    db.add(WebhookChannel(name="飞书费率群", channel_type="feishu", webhook_url="https://example.com/hook", enabled=True))
+    db.add(RebalanceRule(name="基金费率变动监控", rule_type="fee_change", compare_mode="changed", threshold_value=0.0, enabled=True))
+    db.commit()
+
+    old_fees = md._snapshot_asset_fees(fund)
+    md.sync_asset_details(db, fund)
+    db.commit()
+
+    # 锁定后用户自定义 0.0% 申购费未被覆盖，但平台公开费率已更新为 0.60%
+    assert fund.purchase_fee_discount == 0.0
+    assert fund.extra_meta["platform_purchase_fee"] == 0.60
+    assert fund.management_fee == 1.00
+
+    diffs = md._diff_asset_fees(fund, old_fees)
+    assert len(diffs) == 2
+
+    alerts = rb.evaluate_rebalance_rules(db, force_check=True, fee_changes=diffs)
+    assert len(alerts) == 1
+    assert len(sent) == 1
+    assert "0.15%" in sent[0][1] and "0.60%" in sent[0][1]
+    assert "1.20%" in sent[0][1] and "1.00%" in sent[0][1]
+
+
+def test_initial_holdings_exact_roundtrip():
+    from app.services.auto_dca import apply_initial_holdings
+
+    db = _make_memory_db()
+    f1 = Asset(code="110011", name="易方达优质", asset_type="otc_fund", current_price=4.0, price_cny=4.0)
+    f2 = Asset(code="510300", name="沪深300ETF", asset_type="etf", current_price=4.2, price_cny=4.2)
+    f3 = Asset(code="600519", name="贵州茅台", asset_type="stock", current_price=1500.0, price_cny=1500.0)
+    db.add_all([f1, f2, f3])
+    db.commit()
+
+    res = apply_initial_holdings(db, [
+        {"asset_id": f1.id, "input_mode": "mv_profit", "current_value": 12000.0, "profit_amount": 2000.0},
+        {"asset_id": f2.id, "input_mode": "mv_return_pct", "current_value": 22000.0, "return_pct": 10.0},
+        {"asset_id": f3.id, "input_mode": "shares_cost", "shares": 10.0, "avg_cost": 1400.0},
+    ])
+    assert res["count"] == 3
+
+    enriched = {a["code"]: a for a in enrich_assets(db)}
+    # f1: 市值 12000, 收益 2000, 本金 10000, 收益率 +20%
+    assert abs(enriched["110011"]["market_value"] - 12000.0) < 0.1
+    assert abs(enriched["110011"]["unrealized_pnl"] - 2000.0) < 0.1
+    assert abs(enriched["110011"]["unrealized_pnl_pct"] - 20.0) < 0.1
+    # f2: 市值 22000, 收益率 +10%, 本金 20000
+    assert abs(enriched["510300"]["market_value"] - 22000.0) < 0.1
+    assert abs(enriched["510300"]["unrealized_pnl_pct"] - 10.0) < 0.1
+    # f3: 10股 @ 成本1400 -> 市值 15000, 收益 +1000
+    assert abs(enriched["600519"]["market_value"] - 15000.0) < 0.1
+    assert abs(enriched["600519"]["unrealized_pnl"] - 1000.0) < 0.1
+
+
+def test_auto_dca_daily_weekend_skip_limit_and_idempotency(monkeypatch):
+    from app.models.models import WebhookChannel
+    from app.services import auto_dca as ad
+
+    db = _make_memory_db()
+    sent = []
+    monkeypatch.setattr(ad, "_dispatch_to_webhooks", lambda _db, t, m, s: (sent.append((t, m)) or "sent", "OK"))
+
+    etf = Asset(
+        code="510300", name="沪深300ETF", asset_type="etf",
+        current_price=4.0, price_cny=4.0, trade_commission_rate=0.01,
+        dca_amount=500.0, dca_frequency="daily", auto_dca_enabled=True,
+    )
+    suspended_fund = Asset(
+        code="161125", name="易方达标普500", asset_type="otc_fund",
+        current_price=2.0, price_cny=2.0, purchase_status="暂停申购",
+        dca_amount=300.0, dca_frequency="daily", auto_dca_enabled=True,
+    )
+    db.add_all([etf, suspended_fund])
+    db.add(WebhookChannel(name="定投回执群", channel_type="feishu", webhook_url="https://example.com/hook", enabled=True))
+    db.commit()
+
+    # 周六（2026-12-05）：非加密资产均不执行
+    sat = date(2026, 12, 5)
+    r_sat = ad.execute_auto_dca(db, target_date=sat, notify_webhook=True)
+    assert r_sat["recorded_count"] == 0
+    assert r_sat["skipped_count"] == 0
+
+    # 周四（2026-12-03）：ETF 正常记账 1 笔，暂停申购基金被跳过并提醒
+    thu = date(2026, 12, 3)
+    r_thu = ad.execute_auto_dca(db, target_date=thu, notify_webhook=True)
+    assert r_thu["recorded_count"] == 1
+    assert r_thu["skipped_count"] == 1
+    assert len(sent) == 1
+
+    # 同日二次执行（幂等保护）：不会重复记账
+    r_thu2 = ad.execute_auto_dca(db, target_date=thu, notify_webhook=True)
+    assert r_thu2["recorded_count"] == 0
+
+
+def test_auth_token_sha256_and_bruteforce_lock(monkeypatch):
+    import hashlib
+    from fastapi.testclient import TestClient
+    from app.core import auth as auth_mod
+    from app.core.config import settings
+    from app.main import app
+
+    monkeypatch.setattr(settings, "auth_enabled", True)
+    monkeypatch.setattr(settings, "auth_username", "admin")
+    raw_pwd = "MySuperStrongPass!2026"
+    monkeypatch.setattr(settings, "auth_password", "sha256:" + hashlib.sha256(raw_pwd.encode()).hexdigest())
+    monkeypatch.setattr(settings, "auth_secret", "unit-test-secret-key")
+    auth_mod._failed_logins.clear()
+
+    client = TestClient(app)
+
+    # 1. 未登录访问受保护接口必须返回 401
+    r_unauth = client.get("/api/dashboard")
+    assert r_unauth.status_code == 401
+
+    # 2. 伪造 Token 必须返回 401
+    r_fake = client.get("/api/dashboard", headers={"Authorization": "Bearer fake.token"})
+    assert r_fake.status_code == 401
+
+    # 3. 连续 5 次错密码触发第 6 次 429 防爆破锁定
+    for _ in range(5):
+        r_bad = client.post("/api/auth/login", json={"username": "admin", "password": "wrong"})
+        assert r_bad.status_code == 401
+    r_locked = client.post("/api/auth/login", json={"username": "admin", "password": raw_pwd})
+    assert r_locked.status_code == 429
+
+    # 4. 清除锁定后用正确 SHA-256 密码登录成功，并可正常访问受保护接口
+    auth_mod._failed_logins.clear()
+    r_ok = client.post("/api/auth/login", json={"username": "admin", "password": raw_pwd, "remember_me": True})
+    assert r_ok.status_code == 200
+    tok = r_ok.json()["token"]
+    assert auth_mod.verify_access_token(tok)["sub"] == "admin"
+
+    r_status = client.get("/api/auth/status", headers={"Authorization": f"Bearer {tok}"})
+    assert r_status.status_code == 200
+    assert r_status.json()["authenticated"] is True

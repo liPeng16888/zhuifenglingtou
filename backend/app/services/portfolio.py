@@ -1,0 +1,475 @@
+from collections import defaultdict
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from app.models.models import AllocationItem, Asset, AssetGroup, AssetGroupMember, Transaction
+
+ASSET_TYPE_LABELS = {
+    "otc_fund": "场外基金",
+    "etf": "场内基金 (ETF/LOF)",
+    "gold": "黄金资产",
+    "crypto": "加密货币",
+    "stock": "A股股票",
+}
+
+DEFAULT_PALETTE = [
+    "#4F46E5",
+    "#0EA5E9",
+    "#D97706",
+    "#10B981",
+    "#8B5CF6",
+    "#EC4899",
+    "#14B8A6",
+    "#F97316",
+    "#6366F1",
+]
+
+
+def compute_xirr(cashflows: list[tuple[datetime, float]]) -> float | None:
+    """使用牛顿迭代法计算年化内部收益率 XIRR（返回百分比数值，如 12.35 表示 12.35%）."""
+    if len(cashflows) < 2:
+        return None
+    has_pos = any(cf > 0 for _, cf in cashflows)
+    has_neg = any(cf < 0 for _, cf in cashflows)
+    if not (has_pos and has_neg):
+        return None
+
+    t0 = min(dt for dt, _ in cashflows)
+    years = [(dt - t0).total_seconds() / (365.0 * 86400.0) for dt, _ in cashflows]
+    amounts = [cf for _, cf in cashflows]
+
+    if max(years) < 7 / 365.0:
+        return None
+
+    rate = 0.1
+    for _ in range(100):
+        f_val = 0.0
+        df_val = 0.0
+        for y, amt in zip(years, amounts):
+            denom = (1.0 + rate) ** y
+            if denom == 0:
+                return None
+            f_val += amt / denom
+            if y > 0:
+                df_val -= y * amt / (denom * (1.0 + rate))
+        if abs(f_val) < 1e-6:
+            return round(rate * 100.0, 2)
+        if abs(df_val) < 1e-12:
+            break
+        new_rate = rate - f_val / df_val
+        if new_rate <= -0.99:
+            new_rate = -0.95
+        if new_rate > 20.0:
+            new_rate = 20.0
+        if abs(new_rate - rate) < 1e-6:
+            return round(new_rate * 100.0, 2)
+        rate = new_rate
+    return None
+
+
+def compute_asset_metrics(asset: Asset, txs: list[Transaction]) -> dict[str, float]:
+    """根据交易流水按加权平均成本法计算单个标的的持仓份额、成本、市值、盈亏与日盈亏."""
+    shares = 0.0
+    cost_basis = 0.0
+    total_invested = 0.0
+    realized_pnl = 0.0
+    total_fee = 0.0
+
+    for tx in sorted(txs, key=lambda x: (x.tx_date, x.id)):
+        total_fee += tx.fee or 0.0
+        if tx.tx_type in ("buy", "dca", "rebalance_buy"):
+            shares += tx.shares
+            cost_basis += tx.amount + (tx.fee or 0.0)
+            total_invested += tx.amount + (tx.fee or 0.0)
+        elif tx.tx_type in ("sell", "rebalance_sell"):
+            if shares > 1e-9:
+                avg_c = cost_basis / shares
+                sell_shares = min(tx.shares, shares)
+                cost_removed = avg_c * sell_shares
+                realized_pnl += (tx.amount - (tx.fee or 0.0)) - cost_removed
+                shares -= sell_shares
+                cost_basis = max(0.0, cost_basis - cost_removed)
+        elif tx.tx_type == "dividend":
+            realized_pnl += tx.amount
+
+    if shares < 1e-8:
+        shares = 0.0
+        cost_basis = 0.0
+
+    price_cny = asset.price_cny or asset.current_price or 0.0
+    market_value = shares * price_cny
+    avg_cost = (cost_basis / shares) if shares > 0 else 0.0
+    unrealized_pnl = market_value - cost_basis
+    unrealized_pnl_pct = (unrealized_pnl / cost_basis * 100.0) if cost_basis > 0 else 0.0
+
+    # 今日预估盈亏
+    chg_pct = asset.estimated_change_pct if (
+        asset.asset_type == "otc_fund" and asset.estimated_change_pct is not None
+    ) else (asset.change_pct or 0.0)
+    if market_value > 0 and chg_pct != 0 and (100.0 + chg_pct) != 0:
+        daily_pnl = market_value - market_value / (1.0 + chg_pct / 100.0)
+    else:
+        daily_pnl = 0.0
+
+    return {
+        "holding_shares": round(shares, 6),
+        "avg_cost": round(avg_cost, 4),
+        "cost_basis": round(cost_basis, 2),
+        "market_value": round(market_value, 2),
+        "unrealized_pnl": round(unrealized_pnl, 2),
+        "unrealized_pnl_pct": round(unrealized_pnl_pct, 2),
+        "realized_pnl": round(realized_pnl, 2),
+        "daily_pnl": round(daily_pnl, 2),
+        "total_fee": round(total_fee, 2),
+    }
+
+
+def enrich_assets(db: Session, assets: list[Asset] | None = None) -> list[dict[str, Any]]:
+    """返回附带实时持仓市值、权重、偏离度的完整资产字典列表."""
+    if assets is None:
+        assets = db.query(Asset).order_by(Asset.is_holding.desc(), Asset.target_weight.desc(), Asset.id.asc()).all()
+    all_txs = db.query(Transaction).all()
+    tx_by_asset: dict[int, list[Transaction]] = defaultdict(list)
+    for tx in all_txs:
+        tx_by_asset[tx.asset_id].append(tx)
+
+    metrics_map: dict[int, dict[str, float]] = {}
+    total_mv = 0.0
+    for a in assets:
+        m = compute_asset_metrics(a, tx_by_asset[a.id])
+        metrics_map[a.id] = m
+        total_mv += m["market_value"]
+
+    enriched: list[dict[str, Any]] = []
+    for a in assets:
+        m = metrics_map[a.id]
+        actual_weight = round(m["market_value"] / total_mv * 100.0, 2) if total_mv > 0 else 0.0
+        deviation = round(actual_weight - (a.target_weight or 0.0), 2)
+        d = {c.name: getattr(a, c.name) for c in a.__table__.columns}
+        d.update({
+            "holding_shares": m["holding_shares"],
+            "avg_cost": m["avg_cost"],
+            "cost_basis": m["cost_basis"],
+            "market_value": m["market_value"],
+            "unrealized_pnl": m["unrealized_pnl"],
+            "unrealized_pnl_pct": m["unrealized_pnl_pct"],
+            "daily_pnl": m["daily_pnl"],
+            "actual_weight": actual_weight,
+            "weight_deviation": deviation,
+        })
+        enriched.append(d)
+    return enriched
+
+
+def enrich_groups(db: Session, enriched_assets: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """聚合计算每个手动投资组合的合计市值、本金、盈亏、日盈亏、实际占比与偏离."""
+    if enriched_assets is None:
+        enriched_assets = enrich_assets(db)
+    asset_map = {a["id"]: a for a in enriched_assets}
+    total_mv = sum(a["market_value"] for a in enriched_assets)
+
+    groups = db.query(AssetGroup).order_by(AssetGroup.id.asc()).all()
+    out: list[dict[str, Any]] = []
+    for g in groups:
+        member_ids = [m.asset_id for m in g.members]
+        members = [asset_map[aid] for aid in member_ids if aid in asset_map]
+        mv = sum(m["market_value"] for m in members)
+        cost = sum(m["cost_basis"] for m in members)
+        pnl = mv - cost
+        pnl_pct = (pnl / cost * 100.0) if cost > 0 else 0.0
+        daily_pnl = sum(m["daily_pnl"] for m in members)
+        daily_pnl_pct = (daily_pnl / (mv - daily_pnl) * 100.0) if (mv - daily_pnl) > 0 else 0.0
+        actual_w = (mv / total_mv * 100.0) if total_mv > 0 else 0.0
+        tw = g.target_weight or 0.0
+
+        out.append({
+            "id": g.id,
+            "name": g.name,
+            "description": g.description,
+            "color": g.color or "#4F46E5",
+            "target_weight": round(tw, 2),
+            "market_value": round(mv, 2),
+            "cost_basis": round(cost, 2),
+            "unrealized_pnl": round(pnl, 2),
+            "unrealized_pnl_pct": round(pnl_pct, 2),
+            "daily_pnl": round(daily_pnl, 2),
+            "daily_pnl_pct": round(daily_pnl_pct, 2),
+            "actual_weight": round(actual_w, 2),
+            "weight_deviation": round(actual_w - tw, 2),
+            "member_count": len(members),
+            "asset_ids": [m["id"] for m in members],
+            "members": [
+                {
+                    "id": m["id"],
+                    "code": m["code"],
+                    "name": m["name"],
+                    "asset_type": m["asset_type"],
+                    "market_value": m["market_value"],
+                    "unrealized_pnl": m["unrealized_pnl"],
+                    "change_pct": m["change_pct"],
+                    "daily_limit_amount": m.get("daily_limit_amount"),
+                    "purchase_status": m.get("purchase_status"),
+                    "premium_rate": m.get("premium_rate"),
+                }
+                for m in members
+            ],
+            "created_at": g.created_at.isoformat() if g.created_at else None,
+        })
+    return out
+
+
+def bootstrap_default_allocations(db: Session) -> int:
+    """若 allocation_items 尚为空，自动从已有组合及未分组的持仓单品初始化首页配置面板."""
+    if db.query(AllocationItem).count() > 0:
+        return 0
+    groups = db.query(AssetGroup).order_by(AssetGroup.id.asc()).all()
+    grouped_asset_ids: set[int] = set()
+    created = 0
+    for idx, g in enumerate(groups):
+        for m in g.members:
+            grouped_asset_ids.add(m.asset_id)
+        db.add(
+            AllocationItem(
+                item_type="group",
+                group_id=g.id,
+                target_weight=g.target_weight,
+                color=g.color or DEFAULT_PALETTE[idx % len(DEFAULT_PALETTE)],
+                sort_order=created,
+            )
+        )
+        created += 1
+
+    assets = db.query(Asset).filter(Asset.is_holding.is_(True)).order_by(Asset.target_weight.desc(), Asset.id.asc()).all()
+    for a in assets:
+        if a.id in grouped_asset_ids:
+            continue
+        db.add(
+            AllocationItem(
+                item_type="asset",
+                asset_id=a.id,
+                target_weight=a.target_weight,
+                color=DEFAULT_PALETTE[created % len(DEFAULT_PALETTE)],
+                sort_order=created,
+            )
+        )
+        created += 1
+
+    if created > 0:
+        db.commit()
+    return created
+
+
+def get_custom_allocations(
+    db: Session,
+    enriched_assets: list[dict[str, Any]] | None = None,
+    enriched_groups: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """构建首页「资产配置与偏离」的自定义单品/组合统计列表（组合按合计资产呈现）."""
+    if enriched_assets is None:
+        enriched_assets = enrich_assets(db)
+    if enriched_groups is None:
+        enriched_groups = enrich_groups(db, enriched_assets)
+
+    asset_map = {a["id"]: a for a in enriched_assets}
+    group_map = {g["id"]: g for g in enriched_groups}
+
+    rows = db.query(AllocationItem).order_by(AllocationItem.sort_order.asc(), AllocationItem.id.asc()).all()
+    resolved: list[dict[str, Any]] = []
+    seen_group_members: set[int] = set()
+    standalone_asset_ids: set[int] = set()
+
+    for idx, row in enumerate(rows):
+        color = row.color or DEFAULT_PALETTE[idx % len(DEFAULT_PALETTE)]
+        if row.item_type == "group" and row.group_id in group_map:
+            g = group_map[row.group_id]
+            for aid in g["asset_ids"]:
+                seen_group_members.add(aid)
+            tw = row.target_weight if row.target_weight is not None else g["target_weight"]
+            resolved.append({
+                "id": row.id,
+                "item_type": "group",
+                "group_id": g["id"],
+                "asset_id": None,
+                "name": g["name"],
+                "code": f"组合 · {g['member_count']}只",
+                "color": row.color or g["color"] or color,
+                "market_value": g["market_value"],
+                "cost_basis": g["cost_basis"],
+                "unrealized_pnl": g["unrealized_pnl"],
+                "daily_pnl": g["daily_pnl"],
+                "target_weight": round(tw or 0.0, 2),
+                "member_count": g["member_count"],
+                "member_names": [m["name"] for m in g["members"]],
+                "sort_order": row.sort_order,
+            })
+        elif row.item_type == "asset" and row.asset_id in asset_map:
+            a = asset_map[row.asset_id]
+            standalone_asset_ids.add(a["id"])
+            tw = row.target_weight if row.target_weight is not None else a["target_weight"]
+            resolved.append({
+                "id": row.id,
+                "item_type": "asset",
+                "group_id": None,
+                "asset_id": a["id"],
+                "name": a["name"],
+                "code": a["code"],
+                "asset_type": a["asset_type"],
+                "color": color,
+                "market_value": a["market_value"],
+                "cost_basis": a["cost_basis"],
+                "unrealized_pnl": a["unrealized_pnl"],
+                "daily_pnl": a["daily_pnl"],
+                "target_weight": round(tw or 0.0, 2),
+                "member_count": 1,
+                "member_names": [],
+                "sort_order": row.sort_order,
+            })
+
+    alloc_total_mv = sum(x["market_value"] for x in resolved)
+    alloc_target_sum = sum(x["target_weight"] for x in resolved)
+    for item in resolved:
+        aw = (item["market_value"] / alloc_total_mv * 100.0) if alloc_total_mv > 0 else 0.0
+        item["actual_weight"] = round(aw, 2)
+        item["deviation"] = round(aw - item["target_weight"], 2)
+
+    overlap_ids = seen_group_members.intersection(standalone_asset_ids)
+    overlap_names = [asset_map[aid]["name"] for aid in overlap_ids if aid in asset_map]
+
+    return {
+        "items": resolved,
+        "total_value": round(alloc_total_mv, 2),
+        "target_weight_sum": round(alloc_target_sum, 2),
+        "overlap_warning": f"注意：{', '.join(overlap_names)} 同时作为单品和组合成员被计入，建议移除单品避免重复统计。" if overlap_names else None,
+    }
+
+
+def get_portfolio_summary(db: Session) -> dict[str, Any]:
+    """构建仪表盘核心聚合数据：净资产、盈亏、XIRR、大类配置分布、自定义组合配置与收益趋势."""
+    items = enrich_assets(db)
+    groups = enrich_groups(db, items)
+    custom_alloc = get_custom_allocations(db, items, groups)
+    all_txs = db.query(Transaction).order_by(Transaction.tx_date.asc()).all()
+
+    total_mv = sum(i["market_value"] for i in items)
+    total_cost = sum(i["cost_basis"] for i in items)
+    total_unrealized = sum(i["unrealized_pnl"] for i in items)
+    total_daily_pnl = sum(i["daily_pnl"] for i in items)
+    total_return_pct = round(total_unrealized / total_cost * 100.0, 2) if total_cost > 0 else 0.0
+    daily_pnl_pct = (
+        round(total_daily_pnl / (total_mv - total_daily_pnl) * 100.0, 2)
+        if (total_mv - total_daily_pnl) > 0
+        else 0.0
+    )
+
+    # XIRR 计算
+    cashflows: list[tuple[datetime, float]] = []
+    for tx in all_txs:
+        if tx.tx_type in ("buy", "dca", "rebalance_buy"):
+            cashflows.append((tx.tx_date, -(tx.amount + (tx.fee or 0.0))))
+        elif tx.tx_type in ("sell", "rebalance_sell", "dividend"):
+            cashflows.append((tx.tx_date, tx.amount - (tx.fee or 0.0)))
+    if total_mv > 0:
+        cashflows.append((datetime.now(), total_mv))
+    xirr = compute_xirr(cashflows)
+
+    # 大类资产分布
+    by_type: dict[str, dict[str, Any]] = {}
+    for t_key, t_label in ASSET_TYPE_LABELS.items():
+        by_type[t_key] = {
+            "asset_type": t_key,
+            "label": t_label,
+            "market_value": 0.0,
+            "cost_basis": 0.0,
+            "actual_weight": 0.0,
+            "target_weight": 0.0,
+            "count": 0,
+        }
+    for i in items:
+        bucket = by_type[i["asset_type"]]
+        bucket["market_value"] += i["market_value"]
+        bucket["cost_basis"] += i["cost_basis"]
+        bucket["target_weight"] += i["target_weight"] or 0.0
+        if i["is_holding"] or i["market_value"] > 0:
+            bucket["count"] += 1
+
+    allocations = []
+    for b in by_type.values():
+        b["market_value"] = round(b["market_value"], 2)
+        b["cost_basis"] = round(b["cost_basis"], 2)
+        b["target_weight"] = round(b["target_weight"], 2)
+        b["actual_weight"] = round(b["market_value"] / total_mv * 100.0, 2) if total_mv > 0 else 0.0
+        b["deviation"] = round(b["actual_weight"] - b["target_weight"], 2)
+        if b["market_value"] > 0 or b["target_weight"] > 0:
+            allocations.append(b)
+
+    # 构建月度累计投入 vs 估值轨迹（基于流水里程碑）
+    timeline: list[dict[str, Any]] = []
+    running_cost = 0.0
+    shares_state: dict[int, float] = defaultdict(float)
+    last_price_state: dict[int, float] = {}
+    month_snapshots: dict[str, dict[str, Any]] = {}
+
+    for tx in all_txs:
+        ym = tx.tx_date.strftime("%Y-%m")
+        if tx.tx_type in ("buy", "dca", "rebalance_buy"):
+            shares_state[tx.asset_id] += tx.shares
+            running_cost += tx.amount
+            last_price_state[tx.asset_id] = tx.price
+        elif tx.tx_type in ("sell", "rebalance_sell"):
+            shares_state[tx.asset_id] = max(0.0, shares_state[tx.asset_id] - tx.shares)
+            running_cost = max(0.0, running_cost - tx.amount)
+            last_price_state[tx.asset_id] = tx.price
+
+        est_val = sum(shares_state[aid] * last_price_state.get(aid, 0.0) for aid in shares_state)
+        month_snapshots[ym] = {
+            "date": ym,
+            "invested": round(running_cost, 2),
+            "value": round(est_val, 2),
+        }
+
+    for k in sorted(month_snapshots.keys()):
+        timeline.append(month_snapshots[k])
+    if total_mv > 0:
+        now_label = datetime.now().strftime("%Y-%m-%d")
+        timeline.append({
+            "date": now_label,
+            "invested": round(total_cost, 2),
+            "value": round(total_mv, 2),
+        })
+
+    # 计划每月定投总额
+    monthly_dca_budget = 0.0
+    for i in items:
+        if i["dca_amount"] > 0:
+            daily_mult = 30.0 if i["asset_type"] == "crypto" else 21.7
+            mult = {
+                "daily": daily_mult,
+                "weekly": 4.33,
+                "biweekly": 2.16,
+                "monthly": 1.0,
+            }.get(i["dca_frequency"], 0.0)
+            monthly_dca_budget += i["dca_amount"] * mult
+
+    return {
+        "total_market_value": round(total_mv, 2),
+        "total_cost_basis": round(total_cost, 2),
+        "total_unrealized_pnl": round(total_unrealized, 2),
+        "total_return_pct": total_return_pct,
+        "daily_pnl": round(total_daily_pnl, 2),
+        "daily_pnl_pct": daily_pnl_pct,
+        "xirr": xirr,
+        "monthly_dca_budget": round(monthly_dca_budget, 2),
+        "holding_count": sum(1 for i in items if i["market_value"] > 0 or i["is_holding"]),
+        "watchlist_count": sum(1 for i in items if i["is_watchlist"]),
+        "target_weight_sum": round(sum(i["target_weight"] or 0.0 for i in items), 2),
+        "allocations": allocations,
+        "groups": groups,
+        "custom_allocations": custom_alloc["items"],
+        "custom_allocation_total": custom_alloc["total_value"],
+        "custom_allocation_target_sum": custom_alloc["target_weight_sum"],
+        "custom_allocation_overlap_warning": custom_alloc["overlap_warning"],
+        "timeline": timeline,
+        "assets": items,
+    }

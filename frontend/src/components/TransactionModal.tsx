@@ -1,0 +1,261 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
+import { X, Calculator } from "lucide-react";
+import { api } from "@/lib/api";
+import type { Asset } from "@/lib/types";
+import { useAppTheme } from "./ThemeProvider";
+
+interface TransactionModalProps {
+  open: boolean;
+  onClose: () => void;
+  assets: Asset[];
+  defaultAssetId?: number;
+  onSuccess: () => void;
+}
+
+export function TransactionModal({
+  open,
+  onClose,
+  assets,
+  defaultAssetId,
+  onSuccess,
+}: TransactionModalProps) {
+  const { toast } = useAppTheme();
+  const [assetId, setAssetId] = useState<number>(defaultAssetId || assets[0]?.id || 0);
+  const [txType, setTxType] = useState("dca");
+  const [txDate, setTxDate] = useState(() => new Date().toISOString().slice(0, 16));
+  const [amount, setAmount] = useState("1000");
+  const [price, setPrice] = useState("");
+  const [fee, setFee] = useState("0");
+  const [note, setNote] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  const selectedAsset = assets.find((a) => a.id === assetId);
+
+  useEffect(() => {
+    if (open) {
+      const targetId = defaultAssetId || assets[0]?.id || 0;
+      setAssetId(targetId);
+      const found = assets.find((a) => a.id === targetId);
+      if (found) {
+        setPrice(found.price_cny > 0 ? String(found.price_cny) : "");
+        const defaultAmt = found.dca_amount > 0 ? found.dca_amount : 1000;
+        setAmount(String(defaultAmt));
+        const rate =
+          found.asset_type === "otc_fund"
+            ? found.purchase_fee_discount ?? 0.15
+            : found.asset_type === "etf" || found.asset_type === "stock"
+            ? found.trade_commission_rate ?? 0.01
+            : found.spread_rate ?? 0.1;
+        setFee(((defaultAmt * rate) / 100).toFixed(2));
+      }
+      setTxDate(new Date().toISOString().slice(0, 16));
+      setNote("");
+    }
+  }, [open, defaultAssetId, assets]);
+
+  const handleAssetChange = (id: number) => {
+    setAssetId(id);
+    const found = assets.find((a) => a.id === id);
+    if (found) {
+      setPrice(found.price_cny > 0 ? String(found.price_cny) : "");
+      const amtNum = parseFloat(amount) || 1000;
+      const rate =
+        found.asset_type === "otc_fund"
+          ? found.purchase_fee_discount ?? 0.15
+          : found.trade_commission_rate ?? found.spread_rate ?? 0.05;
+      setFee(((amtNum * rate) / 100).toFixed(2));
+    }
+  };
+
+  const estShares =
+    parseFloat(amount) > 0 && parseFloat(price) > 0
+      ? (parseFloat(amount) / parseFloat(price)).toFixed(4)
+      : "--";
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!assetId) {
+      toast("请选择投资标的", "error");
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await api.createTransaction({
+        asset_id: assetId,
+        tx_type: txType,
+        tx_date: new Date(txDate).toISOString(),
+        amount: parseFloat(amount),
+        price: parseFloat(price),
+        fee: parseFloat(fee) || 0,
+        note: note.trim() || null,
+      });
+      toast("交易记录已保存，持仓与权重已自动重算", "success");
+      onSuccess();
+      onClose();
+    } catch (err: unknown) {
+      toast(err instanceof Error ? err.message : "保存失败", "error");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <AnimatePresence>
+      {open && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={onClose}
+            className="absolute inset-0 bg-slate-900/40 backdrop-blur-xs"
+          />
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96, y: 12 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: 12 }}
+            transition={{ type: "spring", stiffness: 420, damping: 32 }}
+            className="relative w-full max-w-lg rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-2xl p-6"
+          >
+            <div className="flex items-center justify-between mb-5">
+              <div>
+                <h3 className="text-lg font-bold text-slate-900 dark:text-white">记一笔定投 / 交易</h3>
+                <p className="text-xs text-slate-500 mt-0.5">支持自动换算份额与默认费率估算</p>
+              </div>
+              <button
+                onClick={onClose}
+                className="p-2 rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-500 mb-1.5">选择产品</label>
+                <select
+                  value={assetId}
+                  onChange={(e) => handleAssetChange(Number(e.target.value))}
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 px-3.5 py-2.5 text-sm outline-none focus:border-indigo-500"
+                >
+                  {assets.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name} ({a.code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-500 mb-1.5">交易类型</label>
+                  <select
+                    value={txType}
+                    onChange={(e) => setTxType(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 px-3.5 py-2.5 text-sm outline-none focus:border-indigo-500"
+                  >
+                    <option value="dca">定期定投</option>
+                    <option value="buy">手动买入</option>
+                    <option value="sell">手动卖出</option>
+                    <option value="rebalance_buy">调仓买入</option>
+                    <option value="rebalance_sell">调仓卖出</option>
+                    <option value="dividend">现金分红</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-500 mb-1.5">成交时间</label>
+                  <input
+                    type="datetime-local"
+                    value={txDate}
+                    onChange={(e) => setTxDate(e.target.value)}
+                    required
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 px-3 py-2.5 text-sm outline-none focus:border-indigo-500"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-500 mb-1.5">成交金额 (CNY)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    required
+                    value={amount}
+                    onChange={(e) => setAmount(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 px-3 py-2.5 text-sm tabular-nums outline-none focus:border-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-500 mb-1.5">单价/净值 (CNY)</label>
+                  <input
+                    type="number"
+                    step="0.0001"
+                    min="0.0001"
+                    required
+                    value={price}
+                    onChange={(e) => setPrice(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 px-3 py-2.5 text-sm tabular-nums outline-none focus:border-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-500 mb-1.5">手续费 (CNY)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={fee}
+                    onChange={(e) => setFee(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 px-3 py-2.5 text-sm tabular-nums outline-none focus:border-indigo-500"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-500/10 text-xs text-indigo-700 dark:text-indigo-300">
+                <span className="flex items-center gap-1.5">
+                  <Calculator className="w-3.5 h-3.5" />
+                  预计确认份额
+                </span>
+                <span className="font-semibold tabular-nums">
+                  {estShares} {selectedAsset?.asset_type === "gold" && !/^\d+$/.test(selectedAsset.code) ? "克" : selectedAsset?.asset_type === "crypto" ? selectedAsset.code : "份/股"}
+                </span>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-500 mb-1.5">备注（选填）</label>
+                <input
+                  type="text"
+                  placeholder="例如：月度定投 / 急跌补仓 / 季度再平衡"
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 px-3.5 py-2.5 text-sm outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-4 py-2.5 rounded-xl text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="px-5 py-2.5 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm shadow-indigo-500/20 disabled:opacity-50 cursor-pointer"
+                >
+                  {submitting ? "保存中..." : "确认记账"}
+                </button>
+              </div>
+            </form>
+          </motion.div>
+        </div>
+      )}
+    </AnimatePresence>
+  );
+}

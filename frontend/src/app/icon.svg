@@ -1,0 +1,35 @@
+<svg width="64" height="64" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#172546"/>
+      <stop offset="55%" stop-color="#0E1A36"/>
+      <stop offset="100%" stop-color="#091124"/>
+    </linearGradient>
+    <linearGradient id="wind" x1="12" y1="48" x2="48" y2="14" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="48%" stop-color="#BAE6FD"/>
+      <stop offset="100%" stop-color="#F8FAFC"/>
+    </linearGradient>
+    <linearGradient id="inner" x1="16" y1="44" x2="49" y2="16" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="42%" stop-color="#E0F2FE"/>
+      <stop offset="76%" stop-color="#FDE68A"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="38" y1="28" x2="52" y2="14" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDE68A"/>
+      <stop offset="60%" stop-color="#FBBF24"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <linearGradient id="goldDark" x1="42" y1="26" x2="52" y2="15" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#D97706"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="62" height="62" rx="16" fill="url(#bg)"/>
+  <path d="M39.5 14.5C33.5 11.8 25.8 12.6 20.3 17.1C12.5 23.4 11.4 35.1 17.8 43.2C24.2 51.3 36.2 52.6 44.3 46.1C48.8 42.5 51.2 37.2 51.4 31.8" stroke="url(#wind)" stroke-width="2.4" stroke-linecap="round" opacity="0.92"/>
+  <path d="M37.5 19.6C32.4 17.4 26.2 18.8 22.8 23.2C18.8 28.4 19.6 36 24.7 40.3C29.8 44.6 37.8 44.2 42.3 39.1C44.5 36.6 45.6 33.4 45.5 30.2" stroke="url(#wind)" stroke-width="3.6" stroke-linecap="round" opacity="0.88"/>
+  <path d="M16.2 35.8C19.8 40.2 26.8 41.2 33.4 36.8C38.8 33.2 43.0 27.6 46.8 21.6" stroke="url(#inner)" stroke-width="4.6" stroke-linecap="round"/>
+  <path d="M50.6 15.2L37.4 19.2L44.2 22.8L50.6 15.2Z" fill="url(#gold)"/>
+  <path d="M50.6 15.2L44.2 22.8L48.6 28.8L50.6 15.2Z" fill="url(#goldDark)"/>
+</svg>
