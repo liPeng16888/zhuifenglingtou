@@ -22,6 +22,8 @@ def _estimate_fee_rate(item: dict[str, Any], side: str) -> float:
         comm = item.get("trade_commission_rate") if item.get("trade_commission_rate") is not None else 0.015
         stamp = (item.get("stamp_duty_rate") or 0.05) if side == "sell" else 0.0
         return comm + stamp
+    if atype == "cash":
+        return 0.0
     if atype in ("gold", "crypto"):
         return item.get("spread_rate") if item.get("spread_rate") is not None else 0.10
     return 0.05
@@ -116,8 +118,11 @@ def calculate_rebalance_plan(
         if i["id"] in grouped_asset_ids:
             continue
         drip = round(float(i.get("pending_drip_total", 0.0) or 0.0), 2)
-        calc_val = round(i["market_value"] + (drip if include_drip_budget else 0.0), 2)
-        if (i.get("target_weight") or 0) > 0 or calc_val > 0:
+        calc_val = round(
+            float(i.get("effective_market_value", i["market_value"])) if include_drip_budget else i["market_value"],
+            2,
+        )
+        if (i.get("target_weight") or 0) > 0 or calc_val > 0 or i["market_value"] > 0:
             planned.append({
                 **i,
                 "item_type": "asset",
@@ -516,43 +521,133 @@ def _evaluate_single_rule_against_items(
         use_drip = getattr(rule, "include_drip_budget", True)
         if use_drip is None:
             use_drip = True
-        for it in candidates:
-            tw = it.get("target_weight") or 0.0
-            aw = (
-                it.get("effective_weight", it.get("actual_weight") or 0.0)
-                if use_drip
-                else (it.get("actual_weight") or 0.0)
-            )
-            if tw <= 0 and aw <= 0:
-                continue
-            abs_dev = aw - tw
-            if rule.compare_mode == "rel_deviation" and tw > 0:
-                rel_dev = abs(abs_dev) / tw * 100.0
-                if rel_dev >= rule.threshold_value:
-                    breached.append((it, aw, abs_dev, f"相对偏离 {rel_dev:.1f}%"))
-            else:
-                if abs(abs_dev) >= rule.threshold_value:
-                    breached.append((it, aw, abs_dev, f"绝对偏离 {abs_dev:+.2f}%"))
-        if breached:
-            breached.sort(key=lambda x: abs(x[2]), reverse=True)
-            top_it = breached[0][0]
-            hit_asset_id = top_it["id"]
-            hit_severity = "critical" if abs(breached[0][2]) >= rule.threshold_value * 1.5 else "warning"
-            lines = [
-                f"- **{it['name']} ({it['code']})**：{'有效占比' if use_drip and it.get('pending_drip_total', 0) > 0 else '当前'} {used_aw:.2f}% vs 目标 {it['target_weight']:.2f}%（{desc}"
-                + (f"，含待滴灌 ¥{it['pending_drip_total']:,.0f}）" if use_drip and it.get("pending_drip_total", 0) > 0 else "）")
-                for it, used_aw, _, desc in breached[:5]
+        mode = rule.compare_mode or "abs_deviation"
+        drip_tag = " · 已计入待滴灌预算" if use_drip else ""
+
+        if mode in ("sum_gte", "sum_lte"):
+            valid_cands = [
+                it for it in candidates
+                if (it.get("target_weight") or 0.0) > 0
+                or (
+                    (it.get("effective_weight", it.get("actual_weight") or 0.0) if use_drip else (it.get("actual_weight") or 0.0))
+                    > 0
+                )
             ]
-            hit_title = f"仓位偏离触发调仓提醒：{rule.name}"
-            hit_msg = f"共有 {len(breached)} 个资产触发仓位偏离阈值（±{rule.threshold_value}%{' · 已计入待滴灌预算' if use_drip else ''}）：\n" + "\n".join(lines)
-            over = [it["name"] for it, _, dev, _ in breached if dev > 0]
-            under = [it["name"] for it, _, dev, _ in breached if dev < 0]
-            parts = []
-            if under:
-                parts.append(f"优先增量定投低配标的：{', '.join(under[:3])}")
-            if over:
-                parts.append(f"或适当减持超配标的：{', '.join(over[:3])}")
-            hit_suggestion = rule.custom_note or "；".join(parts) or "前往「智能调仓」页面查看详细测算方案。"
+            if valid_cands:
+                total_tw = round(sum(float(it.get("target_weight") or 0.0) for it in valid_cands), 2)
+                total_aw = round(
+                    sum(
+                        float(
+                            it.get("effective_weight", it.get("actual_weight") or 0.0)
+                            if use_drip
+                            else (it.get("actual_weight") or 0.0)
+                        )
+                        for it in valid_cands
+                    ),
+                    2,
+                )
+                total_drip = round(sum(float(it.get("pending_drip_total") or 0.0) for it in valid_cands), 2)
+                matched = (
+                    total_aw >= rule.threshold_value
+                    if mode == "sum_gte"
+                    else total_aw <= rule.threshold_value
+                )
+                if matched:
+                    hit_asset_id = valid_cands[0].get("id")
+                    excess = total_aw - rule.threshold_value
+                    hit_severity = "critical" if abs(excess) >= 5.0 else "warning"
+                    detail_lines = [
+                        f"- **{it['name']} ({it['code']})**：{'有效' if use_drip and it.get('pending_drip_total', 0) > 0 else '当前'}占比 "
+                        f"**{(it.get('effective_weight', it.get('actual_weight') or 0.0) if use_drip else (it.get('actual_weight') or 0.0)):.2f}%**"
+                        f"（目标 {it.get('target_weight', 0.0):.2f}%"
+                        + (f"，含待滴灌 ¥{it['pending_drip_total']:,.0f}）" if use_drip and it.get("pending_drip_total", 0) > 0 else "）")
+                        for it in valid_cands
+                    ]
+                    if mode == "sum_gte":
+                        hit_title = f"合并仓位触及上限预警：{rule.name}"
+                        hit_msg = (
+                            f"所选 {len(valid_cands)} 个标的合计{'有效' if use_drip and total_drip > 0 else ''}占比 **{total_aw:.2f}%** "
+                            f"≥ 上限 **{rule.threshold_value:.2f}%**（目标合计 {total_tw:.2f}%{drip_tag}）：\n"
+                            + "\n".join(detail_lines)
+                        )
+                        default_sug = "合计仓位已超上限，建议优先减持弹性较大或超配更明显的标的，将利润切入低配防守仓或机动仓。"
+                    else:
+                        hit_title = f"合并仓位触及下限加仓提醒：{rule.name}"
+                        hit_msg = (
+                            f"所选 {len(valid_cands)} 个标的合计{'有效' if use_drip and total_drip > 0 else ''}占比 **{total_aw:.2f}%** "
+                            f"≤ 下限 **{rule.threshold_value:.2f}%**（目标合计 {total_tw:.2f}%{drip_tag}）：\n"
+                            + "\n".join(detail_lines)
+                        )
+                        default_sug = "合计仓位已低于下限，建议优先用增量定投资金回补低配标的。"
+                    hit_suggestion = rule.custom_note or default_sug
+        else:
+            for it in candidates:
+                tw = it.get("target_weight") or 0.0
+                aw = (
+                    it.get("effective_weight", it.get("actual_weight") or 0.0)
+                    if use_drip
+                    else (it.get("actual_weight") or 0.0)
+                )
+                if tw <= 0 and aw <= 0:
+                    continue
+                abs_dev = aw - tw
+                if mode == "outside":
+                    lo, hi = rule.threshold_min, rule.threshold_max
+                    if lo is not None and aw <= lo:
+                        breached.append((it, aw, aw - lo, f"触及/跌破下限 ≤ {lo:.2f}%（建议加仓）"))
+                    elif hi is not None and aw >= hi:
+                        breached.append((it, aw, aw - hi, f"触及/突破上限 ≥ {hi:.2f}%（建议减仓）"))
+                elif mode in ("gte", "gt"):
+                    hit = aw > rule.threshold_value if mode == "gt" else aw >= rule.threshold_value
+                    if hit:
+                        breached.append((it, aw, max(0.01, aw - rule.threshold_value), f"触及/突破上限 ≥ {rule.threshold_value:.2f}%（仅控上限止盈）"))
+                elif mode in ("lte", "lt"):
+                    hit = aw < rule.threshold_value if mode == "lt" else aw <= rule.threshold_value
+                    if hit:
+                        breached.append((it, aw, min(-0.01, aw - rule.threshold_value), f"触及/跌破下限 ≤ {rule.threshold_value:.2f}%（仅控下限补仓）"))
+                elif mode == "rel_deviation" and tw > 0:
+                    rel_dev = abs(abs_dev) / tw * 100.0
+                    if rel_dev >= rule.threshold_value:
+                        breached.append((it, aw, abs_dev, f"相对偏离 {rel_dev:.1f}%"))
+                else:
+                    if abs(abs_dev) >= rule.threshold_value:
+                        breached.append((it, aw, abs_dev, f"绝对偏离 {abs_dev:+.2f}%"))
+
+            if breached:
+                breached.sort(key=lambda x: abs(x[2]), reverse=True)
+                top_it = breached[0][0]
+                hit_asset_id = top_it["id"]
+                if mode in ("outside", "gte", "gt", "lte", "lt"):
+                    hit_severity = "critical" if abs(breached[0][2]) >= 3.0 else "warning"
+                else:
+                    hit_severity = "critical" if abs(breached[0][2]) >= rule.threshold_value * 1.5 else "warning"
+                lines = [
+                    f"- **{it['name']} ({it['code']})**：{'有效占比' if use_drip and it.get('pending_drip_total', 0) > 0 else '当前'} {used_aw:.2f}% vs 目标 {it['target_weight']:.2f}%（{desc}"
+                    + (f"，含待滴灌 ¥{it['pending_drip_total']:,.0f}）" if use_drip and it.get("pending_drip_total", 0) > 0 else "）")
+                    for it, used_aw, _, desc in breached[:5]
+                ]
+                if mode == "outside":
+                    lo_txt = f"{rule.threshold_min:g}%" if rule.threshold_min is not None else "-∞"
+                    hi_txt = f"{rule.threshold_max:g}%" if rule.threshold_max is not None else "+∞"
+                    hit_title = f"仓位超出区间触发调仓提醒：{rule.name}"
+                    hit_msg = f"共有 {len(breached)} 个资产触发仓位区间阈值（[{lo_txt}, {hi_txt}]{drip_tag}）：\n" + "\n".join(lines)
+                elif mode in ("gte", "gt"):
+                    hit_title = f"仓位触及上限止盈提醒：{rule.name}"
+                    hit_msg = f"共有 {len(breached)} 个资产达到仓位上限（≥ {rule.threshold_value:g}%{drip_tag}）：\n" + "\n".join(lines)
+                elif mode in ("lte", "lt"):
+                    hit_title = f"仓位触及下限加仓提醒：{rule.name}"
+                    hit_msg = f"共有 {len(breached)} 个资产跌破仓位下限（≤ {rule.threshold_value:g}%{drip_tag}）：\n" + "\n".join(lines)
+                else:
+                    hit_title = f"仓位偏离触发调仓提醒：{rule.name}"
+                    hit_msg = f"共有 {len(breached)} 个资产触发仓位偏离阈值（±{rule.threshold_value}%{drip_tag}）：\n" + "\n".join(lines)
+                over = [it["name"] for it, _, dev, _ in breached if dev > 0]
+                under = [it["name"] for it, _, dev, _ in breached if dev < 0]
+                parts = []
+                if under:
+                    parts.append(f"优先增量定投低配标的：{', '.join(under[:3])}")
+                if over:
+                    parts.append(f"或适当减持超配标的：{', '.join(over[:3])}")
+                hit_suggestion = rule.custom_note or "；".join(parts) or "前往「智能调仓」页面查看详细测算方案。"
 
     elif rule.rule_type == "etf_premium":
         prem_hits = []

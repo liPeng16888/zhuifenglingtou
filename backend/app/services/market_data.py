@@ -43,6 +43,13 @@ KNOWN_GOLD = {
     "159937": {"name": "博时黄金ETF", "market": "SZ", "secid": "0.159937"},
 }
 
+KNOWN_CASH = {
+    "CASH_HQB": {"name": "天天基金活期宝", "market": "CASH"},
+    "CASH_CNY": {"name": "现金机动仓 (CNY)", "market": "CASH"},
+    "CASH_YEB": {"name": "支付宝余额宝", "market": "CASH"},
+    "CASH_LQT": {"name": "微信零钱通", "market": "CASH"},
+}
+
 
 def _safe_float(val: Any, default: float | None = None) -> float | None:
     if val is None or val == "" or val == "--" or val == "-":
@@ -424,6 +431,15 @@ def fetch_historical_series(
     - gold (AU9999): 东方财富 118.AU9999 日K线
     - crypto: Binance / OKX 日K线 * USD/CNY 汇率
     """
+    if asset_type == "cash":
+        # 现金 / 活期宝 / 货币基金恒定 1.0000 净值（按工作日生成基准序列供回测对齐）
+        pts: list[tuple[date, float]] = []
+        cur = start_date
+        while cur <= end_date:
+            if cur.weekday() < 5:
+                pts.append((cur, 1.0))
+            cur += timedelta(days=1)
+        return pts
     if asset_type == "otc_fund":
         return _fetch_otc_fund_history(code, start_date, end_date)
     if asset_type == "crypto":
@@ -619,6 +635,15 @@ def search_instruments(query: str, asset_type: str | None = None) -> list[dict[s
             if q_up in gcode or q_up in info["name"].upper() or "黄金" in q:
                 results.append({"code": gcode, "name": info["name"], "asset_type": "gold", "market": info["market"]})
 
+    if asset_type in (None, "", "cash"):
+        for ccode, info in KNOWN_CASH.items():
+            if (
+                q_up in ccode
+                or q_up in info["name"].upper()
+                or any(kw in q for kw in ("现金", "活期", "货币", "余额", "零钱", "机动"))
+            ):
+                results.append({"code": ccode, "name": info["name"], "asset_type": "cash", "market": info["market"]})
+
     # 2. 天天基金/东方财富搜索接口
     if asset_type in (None, "", "otc_fund", "etf", "stock"):
         try:
@@ -795,6 +820,17 @@ def sync_asset_details(db: Session, asset: Asset) -> bool:
             asset.spread_rate = 0.10  # 交易所现货 maker/taker 0.10%
         asset.detail_synced_at = now
         updated = True
+    elif asset.asset_type == "cash":
+        asset.current_price = 1.0
+        asset.price_cny = 1.0
+        asset.prev_close = 1.0
+        asset.change_pct = 0.0
+        asset.spread_rate = 0.0
+        asset.purchase_status = asset.purchase_status or "开放申购"
+        asset.redeem_status = asset.redeem_status or "开放赎回"
+        asset.detail_synced_at = now
+        asset.last_synced_at = now
+        updated = True
 
     if updated:
         db.add(asset)
@@ -830,6 +866,7 @@ def sync_all_assets(
     ]
     gold_spot_assets = [a for a in assets if a.asset_type == "gold" and not a.code.isdigit()]
     crypto_assets = [a for a in assets if a.asset_type == "crypto"]
+    cash_assets = [a for a in assets if a.asset_type == "cash"]
 
     # 1. 场外基金行情
     if otc_assets:
@@ -929,6 +966,19 @@ def sync_all_assets(
             a.last_synced_at = now
             updated_count += 1
             _upsert_price_history(db, a, today)
+        if include_details or a.detail_synced_at is None:
+            sync_asset_details(db, a)
+
+    # 5. 现金 / 活期宝 / 货币机动仓（恒定 ¥1.0000，无需外部接口）
+    for a in cash_assets:
+        a.current_price = 1.0
+        a.price_cny = 1.0
+        a.prev_close = 1.0
+        a.change_pct = 0.0
+        a.nav_date = today.isoformat()
+        a.last_synced_at = now
+        updated_count += 1
+        _upsert_price_history(db, a, today)
         if include_details or a.detail_synced_at is None:
             sync_asset_details(db, a)
 

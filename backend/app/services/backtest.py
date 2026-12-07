@@ -18,6 +18,7 @@ def _default_fee_rate(asset_type: str) -> float:
         "gold": 0.10,
         "crypto": 0.10,
         "stock": 0.02,
+        "cash": 0.0,
     }.get(asset_type, 0.10)
 
 

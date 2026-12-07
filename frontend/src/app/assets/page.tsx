@@ -41,6 +41,7 @@ const CATEGORY_TABS: { key: "all" | AssetType; label: string }[] = [
   { key: "gold", label: "黄金" },
   { key: "crypto", label: "加密货币" },
   { key: "stock", label: "A股" },
+  { key: "cash", label: "现金/活期" },
 ];
 
 export default function AssetsPage() {

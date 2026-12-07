@@ -123,6 +123,21 @@ export function describeRuleCondition(r: RebalanceRule): string {
   }
   if (r.rule_type === "weight_deviation") {
     const modeTag = r.include_drip_budget === false ? "（仅实盘）" : "（含待滴灌）";
+    if (m === "outside") {
+      return `仓位超出 [${r.threshold_min ?? "--"}%, ${r.threshold_max ?? "--"}%]${modeTag}`;
+    }
+    if (m === "gte" || m === "gt") {
+      return `仓位 ≥ ${r.threshold_value}%（仅控上限）${modeTag}`;
+    }
+    if (m === "lte" || m === "lt") {
+      return `仓位 ≤ ${r.threshold_value}%（仅控下限）${modeTag}`;
+    }
+    if (m === "sum_gte") {
+      return `合并总仓位 ≥ ${r.threshold_value}%（合计上限）${modeTag}`;
+    }
+    if (m === "sum_lte") {
+      return `合并总仓位 ≤ ${r.threshold_value}%（合计下限）${modeTag}`;
+    }
     return `${m === "rel_deviation" ? "相对" : "绝对"}偏离 ≥ ±${r.threshold_value}%${modeTag}`;
   }
   return r.schedule_desc || "定期巡检";
@@ -617,6 +632,10 @@ export function MonitorRuleForm({
               onChange={(e) => setCompareMode(e.target.value)}
               className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 outline-none"
             >
+              <option value="outside">实际仓位超出 [下限%, 上限%] 区间（支持非对称区间）</option>
+              <option value="gte">实际仓位 ≥ 上限 X%（仅控上限止盈，如高波卫星仓）</option>
+              <option value="lte">实际仓位 ≤ 下限 X%（仅控下限加仓）</option>
+              <option value="sum_gte">多标的/组合合计仓位 ≥ 上限 X%（如美股合计控上限）</option>
               <option value="abs_deviation">绝对权重偏离 ≥ ±X%（如目标20%，实际超25%或低于15%）</option>
               <option value="rel_deviation">相对目标权重偏离 ≥ ±X%（如目标20%，相对偏离20%即±4%）</option>
             </select>

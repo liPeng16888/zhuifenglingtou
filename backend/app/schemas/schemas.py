@@ -38,7 +38,7 @@ class DcaScheduleItem(BaseModel):
 class AssetCreate(BaseModel):
     code: str = Field(..., min_length=1, max_length=32)
     name: str | None = None
-    asset_type: str = Field(..., pattern="^(otc_fund|etf|gold|crypto|stock)$")
+    asset_type: str = Field(..., pattern="^(otc_fund|etf|gold|crypto|stock|cash)$")
     market: str | None = None
     is_holding: bool = True
     is_watchlist: bool = True
@@ -56,6 +56,7 @@ class AssetCreate(BaseModel):
     dca_stop_mode: str = Field("none", pattern="^(none|amount|periods)$")
     dca_stop_value: float | None = Field(None, ge=0.0)
     reserved_budget: float = Field(0.0, ge=0.0)
+    funding_asset_id: int | None = None
     trade_commission_rate: float | None = None
     spread_rate: float | None = None
     notes: str | None = None
@@ -79,6 +80,7 @@ class AssetUpdate(BaseModel):
     dca_stop_mode: str | None = Field(None, pattern="^(none|amount|periods)$")
     dca_stop_value: float | None = Field(None, ge=0.0)
     reserved_budget: float | None = Field(None, ge=0.0)
+    funding_asset_id: int | None = None
     trade_commission_rate: float | None = None
     spread_rate: float | None = None
     purchase_fee_discount: float | None = None
@@ -110,6 +112,8 @@ class AssetOut(BaseModel):
     dca_stop_mode: str = "none"
     dca_stop_value: float | None = None
     reserved_budget: float = 0.0
+    funding_asset_id: int | None = None
+    funding_asset_name: str | None = None
 
     current_price: float
     price_cny: float
@@ -184,6 +188,7 @@ class AssetOut(BaseModel):
     # 待滴灌资金 & 有效仓位视角（防 QDII 限购滴灌期仓位失真）
     drip_remaining_amount: float = 0.0
     pending_drip_total: float = 0.0
+    drip_reserved_out: float = 0.0  # 作为扣款资金源（如活期宝）时，已被绑定标的占用的待滴灌冻结金额
     effective_market_value: float = 0.0
     effective_weight: float = 0.0
     effective_deviation: float = 0.0
@@ -202,6 +207,7 @@ class TransactionCreate(BaseModel):
     status: str = Field("confirmed", pattern="^(confirmed|pending)$")
     confirm_nav_date: date | None = None
     note: str | None = None
+    sync_funding: bool = True  # 若该标的绑定了扣款资金源（如活期宝），自动联动扣款/回款
 
 
 class TransactionOut(BaseModel):
@@ -358,7 +364,7 @@ class AddDripBudgetRequest(BaseModel):
 class BacktestAssetItem(BaseModel):
     code: str
     name: str | None = None
-    asset_type: str = Field(..., pattern="^(otc_fund|etf|gold|crypto|stock)$")
+    asset_type: str = Field(..., pattern="^(otc_fund|etf|gold|crypto|stock|cash)$")
     weight: float = Field(..., gt=0, le=100)
     fee_rate: float | None = None  # % 申购/交易费率，不填则用资产默认费率
 

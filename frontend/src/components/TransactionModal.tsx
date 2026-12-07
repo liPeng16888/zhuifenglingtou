@@ -31,6 +31,7 @@ export function TransactionModal({
   const [fee, setFee] = useState("0");
   const [isPending, setIsPending] = useState(false);
   const [confirmNavDate, setConfirmNavDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [syncFunding, setSyncFunding] = useState(true);
   const [note, setNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
@@ -47,7 +48,9 @@ export function TransactionModal({
         const defaultAmt = found.dca_amount > 0 ? found.dca_amount : 1000;
         setAmount(String(defaultAmt));
         const rate =
-          found.asset_type === "otc_fund"
+          found.asset_type === "cash"
+            ? 0
+            : found.asset_type === "otc_fund"
             ? found.purchase_fee_discount ?? 0.15
             : found.asset_type === "etf" || found.asset_type === "stock"
             ? found.trade_commission_rate ?? 0.01
@@ -58,6 +61,7 @@ export function TransactionModal({
       setTxDate(nowIso.slice(0, 16));
       setConfirmNavDate(nowIso.slice(0, 10));
       setIsPending(false);
+      setSyncFunding(true);
       setNote("");
     }
   }, [open, defaultAssetId, assets]);
@@ -69,7 +73,9 @@ export function TransactionModal({
       setPrice(found.price_cny > 0 ? String(found.price_cny) : "");
       const amtNum = parseFloat(amount) || 1000;
       const rate =
-        found.asset_type === "otc_fund"
+        found.asset_type === "cash"
+          ? 0
+          : found.asset_type === "otc_fund"
           ? found.purchase_fee_discount ?? 0.15
           : found.trade_commission_rate ?? found.spread_rate ?? 0.05;
       setFee(((amtNum * rate) / 100).toFixed(2));
@@ -102,6 +108,7 @@ export function TransactionModal({
         status: pendingFlag ? "pending" : "confirmed",
         confirm_nav_date: pendingFlag ? confirmNavDate || txDate.slice(0, 10) : undefined,
         note: note.trim() || (pendingFlag ? `在途待确认（待 ${confirmNavDate} 净值公布后自动折算）` : null),
+        sync_funding: syncFunding,
       });
       toast(
         pendingFlag
@@ -277,6 +284,22 @@ export function TransactionModal({
                       }`}
                 </span>
               </div>
+
+              {selectedAsset?.funding_asset_id && txType !== "dividend" && (
+                <label className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-teal-50/70 dark:bg-teal-500/10 border border-teal-200/70 dark:border-teal-500/20 text-xs text-teal-800 dark:text-teal-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={syncFunding}
+                    onChange={(e) => setSyncFunding(e.target.checked)}
+                    className="rounded border-teal-300 text-teal-600 focus:ring-teal-500"
+                  />
+                  <span>
+                    {txType === "sell" || txType === "rebalance_sell"
+                      ? `卖出净回款自动转入「${selectedAsset.funding_asset_name || "绑定活期宝"}」`
+                      : `同步从「${selectedAsset.funding_asset_name || "绑定活期宝"}」自动扣款 ¥${amount || "0"}`}
+                  </span>
+                </label>
+              )}
 
               <div>
                 <label className="block text-xs font-medium text-slate-500 mb-1.5">备注（选填）</label>

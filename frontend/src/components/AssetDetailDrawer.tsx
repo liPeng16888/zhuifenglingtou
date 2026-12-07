@@ -78,6 +78,8 @@ export function AssetDetailDrawer({
   const [dcaStopMode, setDcaStopMode] = useState<"none" | "amount" | "periods">("none");
   const [dcaStopValue, setDcaStopValue] = useState("");
   const [reservedBudget, setReservedBudget] = useState("0");
+  const [fundingAssetId, setFundingAssetId] = useState<string>("");
+  const [cashOptions, setCashOptions] = useState<Asset[]>([]);
   const [customFee, setCustomFee] = useState("");
   const [lockPurchaseFee, setLockPurchaseFee] = useState(false);
 
@@ -95,7 +97,16 @@ export function AssetDetailDrawer({
     setDcaStopMode(asset.dca_stop_mode || "none");
     setDcaStopValue(asset.dca_stop_value != null ? String(asset.dca_stop_value) : "");
     setReservedBudget(String(asset.reserved_budget ?? 0));
+    setFundingAssetId(asset.funding_asset_id ? String(asset.funding_asset_id) : "");
     setLockPurchaseFee(Boolean(asset.lock_purchase_fee));
+    if (asset.asset_type !== "cash") {
+      api
+        .listAssets("all", "cash")
+        .then((rows) => setCashOptions(rows))
+        .catch(() => setCashOptions([]));
+    } else {
+      setCashOptions([]);
+    }
 
     if (asset.dca_schedules && asset.dca_schedules.length > 0) {
       setSchedules(asset.dca_schedules);
@@ -227,6 +238,8 @@ export function AssetDetailDrawer({
         dca_stop_value:
           dcaStopMode !== "none" && dcaStopValue !== "" ? Math.max(0, parseFloat(dcaStopValue) || 0) : null,
         reserved_budget: Math.max(0, parseFloat(reservedBudget) || 0),
+        funding_asset_id:
+          detail.asset_type === "cash" ? null : fundingAssetId ? parseInt(fundingAssetId, 10) : null,
       };
       const feeVal = parseFloat(customFee);
       if (!Number.isNaN(feeVal)) {
@@ -1147,6 +1160,43 @@ export function AssetDetailDrawer({
                   </div>
                 </div>
               </div>
+
+              {/* 扣款/回款资金源联动（非现金标的）或 待滴灌冻结明细（现金/活期宝标的） */}
+              {detail.asset_type === "cash" ? (
+                (detail.drip_reserved_out ?? 0) > 0 && (
+                  <div className="rounded-xl bg-teal-50/70 dark:bg-teal-500/10 border border-teal-200/70 dark:border-teal-500/20 p-3 text-[11px] text-teal-900 dark:text-teal-200 space-y-1 tabular-nums">
+                    <div className="font-semibold">活期宝资金占用明细（防有效仓位重复计算）</div>
+                    <div>
+                      实盘余额 <strong>{fmtCNY(detail.market_value)}</strong> · 已冻结待滴灌预算{" "}
+                      <strong>-{fmtCNY(detail.drip_reserved_out ?? 0)}</strong> · 有效机动现金{" "}
+                      <strong>{fmtCNY(detail.effective_market_value ?? detail.market_value)}</strong>
+                    </div>
+                  </div>
+                )
+              ) : (
+                <div className="rounded-xl bg-teal-50/50 dark:bg-teal-500/10 border border-teal-200/60 dark:border-teal-500/20 p-3 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-xs font-semibold text-teal-900 dark:text-teal-200">
+                      扣款 / 回款资金源（如天天基金活期宝）
+                    </label>
+                    <select
+                      value={fundingAssetId}
+                      onChange={(e) => setFundingAssetId(e.target.value)}
+                      className="rounded-xl border border-teal-200 dark:border-teal-500/30 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs font-medium outline-none focus:border-teal-500"
+                    >
+                      <option value="">独立资金（不联动扣款）</option>
+                      {cashOptions.map((c) => (
+                        <option key={c.id} value={String(c.id)}>
+                          {c.name} ({c.code}) · 余 {fmtCNY(c.market_value)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                    绑定后，每日自动定投及手动买入将自动从该现金仓扣款，且待滴灌预算会在有效仓位中自动从活期宝虚拟冻结，避免重复计算。
+                  </div>
+                </div>
+              )}
 
               {/* 自动定投记账开关 */}
               {schedules.length > 0 && (

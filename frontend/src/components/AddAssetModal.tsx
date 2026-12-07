@@ -174,9 +174,15 @@ export function AddAssetModal({ open, onClose, onSuccess }: AddAssetModalProps) 
                     <option value="gold">黄金资产</option>
                     <option value="crypto">加密货币</option>
                     <option value="stock">A股股票</option>
+                    <option value="cash">现金 / 活期宝 / 货币仓</option>
                   </select>
                 </div>
               </div>
+              {assetType === "cash" && (
+                <div className="rounded-xl bg-teal-50/80 dark:bg-teal-500/10 border border-teal-200/70 dark:border-teal-500/20 px-3 py-2 text-[11px] text-teal-800 dark:text-teal-200">
+                  现金/活期宝类标的净值恒定 ¥1.0000（1 元 = 1 份，0 手续费），不会因货币基金万份收益接口而算错市值。可直接输入代码如 <code className="font-mono font-semibold">CASH_HQB</code>。
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-medium text-slate-500 mb-1.5">产品名称（可留空自动抓取）</label>

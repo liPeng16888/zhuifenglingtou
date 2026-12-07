@@ -11,11 +11,118 @@ WEEKDAY_CN = ["周一", "周二", "周三", "周四", "周五", "周六", "周�
 
 def _estimate_dca_fee_rate(asset: Asset) -> float:
     """获取定投买入适用的费率（%，尊重场外基金锁定费率与天天基金最新折后费率）."""
+    if asset.asset_type == "cash":
+        return 0.0
     if asset.asset_type == "otc_fund":
         return asset.purchase_fee_discount if asset.purchase_fee_discount is not None else 0.15
     if asset.asset_type in ("etf", "stock"):
         return asset.trade_commission_rate if asset.trade_commission_rate is not None else 0.01
     return asset.spread_rate if asset.spread_rate is not None else 0.10
+
+
+def _compute_funding_balance(db: Session, funding_asset: Asset) -> float:
+    """实时计算扣款资金源（如活期宝）的当前可用人民币余额."""
+    txs = db.query(Transaction).filter(Transaction.asset_id == funding_asset.id).all()
+    net_shares = 0.0
+    for tx in txs:
+        if (tx.status or "confirmed") == "pending":
+            continue
+        if tx.tx_type in ("buy", "dca", "rebalance_buy"):
+            net_shares += float(tx.shares or 0.0)
+        elif tx.tx_type in ("sell", "rebalance_sell"):
+            net_shares = max(0.0, net_shares - float(tx.shares or 0.0))
+    unit_price = funding_asset.price_cny if (funding_asset.price_cny and funding_asset.price_cny > 0) else 1.0
+    return round(max(0.0, net_shares * unit_price), 2)
+
+
+def apply_funding_cashflow(
+    db: Session,
+    funding_asset_id: int | None,
+    target_asset: Asset,
+    amount: float,
+    direction: str = "debit",
+    tx_date: datetime | None = None,
+    note_prefix: str = "自动定投扣款",
+) -> dict[str, Any] | None:
+    """
+    资金源联动记账（如从「天天基金活期宝」自动扣款，或卖出净回款转入活期宝）：
+    - direction == "debit": 从资金源扣款（记一笔 sell 流水，最多扣至 ¥0，不产生负余额）
+    - direction == "credit": 资金回款入资金源（记一笔 buy 流水）
+    """
+    if not funding_asset_id or funding_asset_id == target_asset.id or amount <= 0:
+        return None
+    funding_asset = (
+        db.query(Asset)
+        .filter(Asset.id == funding_asset_id, Asset.account_id == target_asset.account_id)
+        .first()
+    )
+    if not funding_asset:
+        return None
+
+    when = tx_date or datetime.now()
+    unit_price = funding_asset.price_cny if (funding_asset.price_cny and funding_asset.price_cny > 0) else 1.0
+    amt = round(float(amount), 2)
+
+    if direction == "debit":
+        balance = _compute_funding_balance(db, funding_asset)
+        deduct = round(min(balance, amt), 2)
+        shortfall = round(max(0.0, amt - deduct), 2)
+        remaining = round(max(0.0, balance - deduct), 2)
+        if deduct > 0:
+            note_txt = f"{note_prefix}：{target_asset.name} ({target_asset.code})"
+            if shortfall > 0:
+                note_txt += f"（余额不足，实扣 ¥{deduct:,.2f}，缺口 ¥{shortfall:,.2f}）"
+            db.add(
+                Transaction(
+                    asset_id=funding_asset.id,
+                    tx_type="sell",
+                    tx_date=when,
+                    shares=round(deduct / unit_price, 6),
+                    price=unit_price,
+                    amount=deduct,
+                    fee=0.0,
+                    status="confirmed",
+                    note=note_txt,
+                )
+            )
+            db.flush()
+        return {
+            "funding_asset_id": funding_asset.id,
+            "funding_name": funding_asset.name,
+            "direction": "debit",
+            "requested": amt,
+            "deducted": deduct,
+            "shortfall": shortfall,
+            "remaining": remaining,
+            "insufficient": shortfall > 0,
+        }
+
+    # credit: 卖出回款自动转入活期宝
+    db.add(
+        Transaction(
+            asset_id=funding_asset.id,
+            tx_type="buy",
+            tx_date=when,
+            shares=round(amt / unit_price, 6),
+            price=unit_price,
+            amount=amt,
+            fee=0.0,
+            status="confirmed",
+            note=f"{note_prefix}：{target_asset.name} ({target_asset.code})",
+        )
+    )
+    funding_asset.is_holding = True
+    db.add(funding_asset)
+    db.flush()
+    remaining = _compute_funding_balance(db, funding_asset)
+    return {
+        "funding_asset_id": funding_asset.id,
+        "funding_name": funding_asset.name,
+        "direction": "credit",
+        "credited": amt,
+        "remaining": remaining,
+        "insufficient": False,
+    }
 
 
 def get_effective_schedules(asset: Asset) -> list[dict[str, Any]]:
@@ -328,6 +435,20 @@ def execute_auto_dca(
 
         db.add(tx)
         db.add(asset)
+        db.flush()
+
+        funding_info = None
+        if getattr(asset, "funding_asset_id", None):
+            funding_info = apply_funding_cashflow(
+                db,
+                funding_asset_id=asset.funding_asset_id,
+                target_asset=asset,
+                amount=round(due_amount, 2),
+                direction="debit",
+                tx_date=now,
+                note_prefix=f"自动定投扣款(第{next_period_num}期)",
+            )
+
         recorded.append({
             "asset_id": asset.id,
             "code": asset.code,
@@ -340,6 +461,7 @@ def execute_auto_dca(
             "status": tx_status,
             "period_num": next_period_num,
             "just_completed": just_completed,
+            "funding": funding_info,
         })
 
     if recorded or skipped:
@@ -350,8 +472,15 @@ def execute_auto_dca(
             lines.append(f"已完成 **{len(recorded)}** 笔自动定投记账（合计 **¥{total_amt:,.2f}**，预估费 ¥{total_fee:.2f}）：")
             for r in recorded:
                 extra = " · 🎉 已达成目标自动暂停" if r["just_completed"] else ""
+                f_info = r.get("funding")
+                fund_txt = ""
+                if f_info:
+                    if f_info.get("insufficient"):
+                        fund_txt = f" · ⚠️ {f_info['funding_name']}余额不足（实扣 ¥{f_info['deducted']:,.2f}，缺口 ¥{f_info['shortfall']:,.2f}，请充值）"
+                    else:
+                        fund_txt = f" · 已从「{f_info['funding_name']}」扣款，余 ¥{f_info['remaining']:,.2f}"
                 lines.append(
-                    f"- **{r['name']} ({r['code']})** 第 {r['period_num']} 期：定投 **¥{r['amount']:,.2f}** @ ¥{r['price']:.4f}（约 {r['shares']:.4f} 份，费 ¥{r['fee']:.2f}）{extra}"
+                    f"- **{r['name']} ({r['code']})** 第 {r['period_num']} 期：定投 **¥{r['amount']:,.2f}** @ ¥{r['price']:.4f}（约 {r['shares']:.4f} 份，费 ¥{r['fee']:.2f}）{fund_txt}{extra}"
                 )
         if skipped:
             lines.append("\n以下标的本次自动定投已跳过/暂停：")

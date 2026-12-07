@@ -12,6 +12,7 @@ ASSET_TYPE_LABELS = {
     "gold": "黄金资产",
     "crypto": "加密货币",
     "stock": "A股股票",
+    "cash": "现金 / 活期宝",
 }
 
 DEFAULT_PALETTE = [
@@ -172,9 +173,10 @@ def enrich_assets(
 
     metrics_map: dict[int, dict[str, float]] = {}
     dca_prog_map: dict[int, dict[str, Any]] = {}
-    drip_map: dict[int, tuple[float, float, float]] = {}
+    raw_drip_map: dict[int, tuple[float, float]] = {}
+    asset_name_map: dict[int, str] = {a.id: a.name for a in assets}
+    reserved_for_funding: dict[int, float] = defaultdict(float)
     total_mv = 0.0
-    total_eff_mv = 0.0
     for a in assets:
         m = compute_asset_metrics(a, tx_by_asset[a.id])
         prog = compute_dca_progress(a, tx_by_asset[a.id])
@@ -198,22 +200,37 @@ def enrich_assets(
 
         manual_reserved = round(max(0.0, float(getattr(a, "reserved_budget", 0.0) or 0.0)), 2)
         pending_drip_total = round(drip_rem + manual_reserved, 2)
-        eff_mv = round(m["market_value"] + pending_drip_total, 2)
-        drip_map[a.id] = (drip_rem, pending_drip_total, eff_mv)
+        raw_drip_map[a.id] = (drip_rem, pending_drip_total)
+
+        # 若该标的绑定了扣款资金源（如天天基金活期宝），则其待滴灌资金在有效仓位视角下从资金源余额中虚拟冻结扣减，防止重复计算
+        fid = getattr(a, "funding_asset_id", None)
+        if fid and fid in asset_name_map and fid != a.id and pending_drip_total > 0:
+            reserved_for_funding[fid] += pending_drip_total
 
         total_mv += m["market_value"]
+
+    drip_map: dict[int, tuple[float, float, float, float]] = {}
+    total_eff_mv = 0.0
+    for a in assets:
+        m = metrics_map[a.id]
+        drip_rem, pending_drip_total = raw_drip_map[a.id]
+        drip_reserved_out = round(reserved_for_funding.get(a.id, 0.0), 2)
+        eff_mv = round(max(0.0, m["market_value"] + pending_drip_total - drip_reserved_out), 2)
+        drip_map[a.id] = (drip_rem, pending_drip_total, drip_reserved_out, eff_mv)
         total_eff_mv += eff_mv
 
     enriched: list[dict[str, Any]] = []
     for a in assets:
         m = metrics_map[a.id]
-        drip_rem, pending_drip_total, eff_mv = drip_map[a.id]
+        drip_rem, pending_drip_total, drip_reserved_out, eff_mv = drip_map[a.id]
         actual_weight = round(m["market_value"] / total_mv * 100.0, 2) if total_mv > 0 else 0.0
         deviation = round(actual_weight - (a.target_weight or 0.0), 2)
         eff_weight = round(eff_mv / total_eff_mv * 100.0, 2) if total_eff_mv > 0 else 0.0
         eff_deviation = round(eff_weight - (a.target_weight or 0.0), 2)
+        fid = getattr(a, "funding_asset_id", None)
         d = {c.name: getattr(a, c.name) for c in a.__table__.columns}
         d.update({
+            "funding_asset_name": asset_name_map.get(fid) if fid else None,
             "holding_shares": m["holding_shares"],
             "avg_cost": m["avg_cost"],
             "cost_basis": m["cost_basis"],
@@ -228,6 +245,7 @@ def enrich_assets(
             "weight_deviation": deviation,
             "drip_remaining_amount": drip_rem,
             "pending_drip_total": pending_drip_total,
+            "drip_reserved_out": drip_reserved_out,
             "effective_market_value": eff_mv,
             "effective_weight": eff_weight,
             "effective_deviation": eff_deviation,
@@ -582,10 +600,11 @@ def get_portfolio_summary(db: Session, account_id: int | None = None) -> dict[st
             monthly_dca_budget += i["dca_amount"] * mult_map.get(i["dca_frequency"], 0.0)
 
     total_pending_drip = round(sum(i.get("pending_drip_total", 0.0) for i in items), 2)
+    total_effective_val = round(sum(i.get("effective_market_value", i["market_value"]) for i in items), 2)
     return {
         "total_market_value": round(total_mv, 2),
         "total_pending_drip": total_pending_drip,
-        "total_effective_value": round(total_mv + total_pending_drip, 2),
+        "total_effective_value": total_effective_val,
         "total_cost_basis": round(total_cost, 2),
         "total_unrealized_pnl": round(total_unrealized, 2),
         "total_return_pct": total_return_pct,

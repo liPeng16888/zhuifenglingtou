@@ -67,6 +67,10 @@ class Asset(Base):
     dca_stop_value: Mapped[float | None] = mapped_column(Float, nullable=True)
     # 手动预留的待执行加仓预算 (CNY)，用于未设满额暂停但已划拨资金慢慢加仓的场景，每次买入自动扣减
     reserved_budget: Mapped[float] = mapped_column(Float, default=0.0)
+    # 关联扣款/回款资金源（如天天基金活期宝 CASH_HQB），定投/买入时自动从该现金仓扣款，并在有效仓位视角冻结已占用待滴灌资金
+    funding_asset_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("assets.id", ondelete="SET NULL"), nullable=True
+    )
 
     # 实时行情字段
     current_price: Mapped[float] = mapped_column(Float, default=0.0)  # 原币种现价/最新净值

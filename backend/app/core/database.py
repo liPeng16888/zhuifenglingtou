@@ -59,6 +59,7 @@ def ensure_schema_migrations():
             ("dca_stop_mode", "VARCHAR(20) DEFAULT 'none'"),
             ("dca_stop_value", "FLOAT"),
             ("reserved_budget", "FLOAT DEFAULT 0"),
+            ("funding_asset_id", "INTEGER"),
         ]
         with engine.begin() as conn:
             for col_name, col_type in asset_additions:

@@ -67,6 +67,7 @@ from app.schemas.schemas import (
 )
 from app.services.auto_dca import (
     _estimate_dca_fee_rate,
+    apply_funding_cashflow,
     apply_initial_holdings,
     execute_auto_dca,
     settle_pending_transactions,
@@ -379,12 +380,15 @@ def create_asset(
             market = "CN_FUND"
         elif payload.asset_type == "crypto":
             market = "CRYPTO"
+        elif payload.asset_type == "cash":
+            market = "CASH"
         elif payload.asset_type == "gold" and not code.isdigit():
             market = "SGE"
         else:
             market = _infer_cn_prefix(code)[0].upper()
 
     currency = "USDT" if payload.asset_type == "crypto" else "CNY"
+    is_cash = payload.asset_type == "cash"
     asset = Asset(
         account_id=account_id,
         code=code,
@@ -408,8 +412,15 @@ def create_asset(
         dca_stop_mode=payload.dca_stop_mode,
         dca_stop_value=payload.dca_stop_value,
         reserved_budget=payload.reserved_budget,
-        trade_commission_rate=payload.trade_commission_rate,
-        spread_rate=payload.spread_rate,
+        funding_asset_id=None if is_cash else payload.funding_asset_id,
+        current_price=1.0 if is_cash else 0.0,
+        price_cny=1.0 if is_cash else 0.0,
+        prev_close=1.0 if is_cash else 0.0,
+        change_pct=0.0,
+        purchase_status="开放申购" if is_cash else None,
+        redeem_status="开放赎回" if is_cash else None,
+        trade_commission_rate=0.0 if is_cash else payload.trade_commission_rate,
+        spread_rate=0.0 if is_cash else payload.spread_rate,
         notes=payload.notes,
     )
     db.add(asset)
@@ -483,6 +494,16 @@ def update_asset(
                 asset.dca_frequency = "custom"
                 asset.dca_amount = round(sum(float(s["amount"]) for s in scheds), 2)
         data.pop("dca_schedules", None)
+
+    if "funding_asset_id" in data:
+        fid = data["funding_asset_id"]
+        if fid is not None:
+            if fid == asset.id or asset.asset_type == "cash":
+                data["funding_asset_id"] = None
+            else:
+                src = db.query(Asset).filter(Asset.id == fid, Asset.account_id == account_id).first()
+                if not src:
+                    raise HTTPException(status_code=400, detail="关联的扣款资金源不存在")
 
     for k, v in data.items():
         setattr(asset, k, v)
@@ -761,6 +782,32 @@ def create_transaction(
             asset.reserved_budget = round(max(0.0, float(asset.reserved_budget) - float(payload.amount)), 2)
     db.add(tx)
     db.add(asset)
+    db.flush()
+
+    if payload.sync_funding and getattr(asset, "funding_asset_id", None):
+        if payload.tx_type in ("buy", "dca", "rebalance_buy"):
+            apply_funding_cashflow(
+                db,
+                funding_asset_id=asset.funding_asset_id,
+                target_asset=asset,
+                amount=payload.amount,
+                direction="debit",
+                tx_date=payload.tx_date,
+                note_prefix="买入扣款" if payload.tx_type != "dca" else "定投扣款",
+            )
+        elif payload.tx_type in ("sell", "rebalance_sell"):
+            net_proceeds = round(max(0.0, float(payload.amount) - float(payload.fee or 0.0)), 2)
+            if net_proceeds > 0:
+                apply_funding_cashflow(
+                    db,
+                    funding_asset_id=asset.funding_asset_id,
+                    target_asset=asset,
+                    amount=net_proceeds,
+                    direction="credit",
+                    tx_date=payload.tx_date,
+                    note_prefix="卖出回款",
+                )
+
     db.commit()
     db.refresh(tx)
 
@@ -998,22 +1045,26 @@ class RebalanceExecuteItem(BaseModel):
 class RebalanceExecuteRequest(BaseModel):
     items: list[RebalanceExecuteItem]
     note: str = "智能调仓一键记账"
+    sync_funding: bool = True
 
 
 @router.post("/rebalance/execute")
 def rebalance_execute(payload: RebalanceExecuteRequest, db: Session = Depends(get_db)):
     created = 0
     now = datetime.now()
+    explicit_asset_ids = {
+        it.asset_id for it in payload.items
+        if it.action in ("buy", "sell") and it.trade_amount > 0 and it.price_cny > 0
+    }
     for it in payload.items:
         if it.action not in ("buy", "sell") or it.trade_amount <= 0 or it.price_cny <= 0:
             continue
         tx_type = "rebalance_buy" if it.action == "buy" else "rebalance_sell"
         shares = round(it.trade_amount / it.price_cny, 8)
-        if it.action == "buy":
-            asset_row = db.query(Asset).filter(Asset.id == it.asset_id).first()
-            if asset_row and (asset_row.reserved_budget or 0.0) > 0:
-                asset_row.reserved_budget = round(max(0.0, float(asset_row.reserved_budget) - float(it.trade_amount)), 2)
-                db.add(asset_row)
+        asset_row = db.query(Asset).filter(Asset.id == it.asset_id).first()
+        if it.action == "buy" and asset_row and (asset_row.reserved_budget or 0.0) > 0:
+            asset_row.reserved_budget = round(max(0.0, float(asset_row.reserved_budget) - float(it.trade_amount)), 2)
+            db.add(asset_row)
         db.add(
             Transaction(
                 asset_id=it.asset_id,
@@ -1026,6 +1077,35 @@ def rebalance_execute(payload: RebalanceExecuteRequest, db: Session = Depends(ge
                 note=payload.note,
             )
         )
+        db.flush()
+        if (
+            payload.sync_funding
+            and asset_row
+            and getattr(asset_row, "funding_asset_id", None)
+            and asset_row.funding_asset_id not in explicit_asset_ids
+        ):
+            if it.action == "buy":
+                apply_funding_cashflow(
+                    db,
+                    funding_asset_id=asset_row.funding_asset_id,
+                    target_asset=asset_row,
+                    amount=it.trade_amount,
+                    direction="debit",
+                    tx_date=now,
+                    note_prefix="调仓买入扣款",
+                )
+            else:
+                net_proceeds = round(max(0.0, float(it.trade_amount) - float(it.estimated_fee or 0.0)), 2)
+                if net_proceeds > 0:
+                    apply_funding_cashflow(
+                        db,
+                        funding_asset_id=asset_row.funding_asset_id,
+                        target_asset=asset_row,
+                        amount=net_proceeds,
+                        direction="credit",
+                        tx_date=now,
+                        note_prefix="调仓卖出回款",
+                    )
         created += 1
     db.commit()
     return {"executed": created}

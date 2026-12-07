@@ -820,3 +820,155 @@ def test_effective_weight_with_drip_budget_and_auto_deduct():
     db.refresh(a_qdii)
     assert abs(a_qdii.reserved_budget - 190.0) < 0.01
 
+
+def test_weight_deviation_band_cap_and_sum_modes():
+    from app.models.models import AssetGroup, AssetGroupMember
+
+    db = _make_memory_db()
+    # 构造总市值 10000：标普 3700 (37%)、纳指 2000 (20%)、红利 2500 (25%)、日经 750 (7.5%)、科创 800 (8%)、BTC 250 (2.5%)
+    sp = Asset(code="SP500", name="标普", asset_type="otc_fund", target_weight=0.0, current_price=1.0, price_cny=1.0)
+    nq = Asset(code="NDX100", name="纳指", asset_type="otc_fund", target_weight=0.0, current_price=1.0, price_cny=1.0)
+    dv = Asset(code="DIV", name="红利低波", asset_type="otc_fund", target_weight=15.0, current_price=1.0, price_cny=1.0)
+    nk = Asset(code="N225", name="日经225", asset_type="otc_fund", target_weight=5.0, current_price=1.0, price_cny=1.0)
+    kc = Asset(code="KC50", name="科创50", asset_type="otc_fund", target_weight=5.0, current_price=1.0, price_cny=1.0)
+    btc = Asset(code="BTC", name="比特币", asset_type="crypto", target_weight=5.0, current_price=1.0, price_cny=1.0)
+    db.add_all([sp, nq, dv, nk, kc, btc])
+    db.flush()
+
+    for asset, amt in [(sp, 3700), (nq, 2000), (dv, 2500), (nk, 750), (kc, 800), (btc, 250)]:
+        db.add(Transaction(asset_id=asset.id, tx_type="buy", tx_date=datetime(2025, 1, 1), shares=amt, price=1.0, amount=amt, fee=0))
+
+    g_sp = AssetGroup(name="标普500", target_weight=30.0)
+    g_nq = AssetGroup(name="纳斯达克100", target_weight=20.0)
+    db.add_all([g_sp, g_nq])
+    db.flush()
+    db.add_all([AssetGroupMember(group_id=g_sp.id, asset_id=sp.id), AssetGroupMember(group_id=g_nq.id, asset_id=nq.id)])
+
+    # 1. outside 区间模式：标普 37% 超 [24, 36] 触发；纳指 20% 在 [16, 24] 内不触发；日经 7.5% 超非对称区间 [3.5, 7.0] 触发
+    r_sp = RebalanceRule(name="标普区间", rule_type="weight_deviation", target_group_ids=[g_sp.id], compare_mode="outside", threshold_min=24.0, threshold_max=36.0)
+    r_nq = RebalanceRule(name="纳指区间", rule_type="weight_deviation", target_group_ids=[g_nq.id], compare_mode="outside", threshold_min=16.0, threshold_max=24.0)
+    r_nk = RebalanceRule(name="日经区间", rule_type="weight_deviation", target_asset_ids=[nk.id], compare_mode="outside", threshold_min=3.5, threshold_max=7.0)
+    # 2. gte 仅控上限：科创 8% >= 7.5% 触发；BTC 2.5% < 8% 不触发（跌了不从主仓补）
+    r_kc = RebalanceRule(name="科创上限", rule_type="weight_deviation", target_asset_ids=[kc.id], compare_mode="gte", threshold_value=7.5)
+    r_btc = RebalanceRule(name="加密上限", rule_type="weight_deviation", target_asset_ids=[btc.id], compare_mode="gte", threshold_value=8.0)
+    # 3. sum_gte 多组合合并上限：标普(37%)+纳指(20%)=57% >= 55% 触发
+    r_us = RebalanceRule(name="美股合计上限", rule_type="weight_deviation", target_group_ids=[g_sp.id, g_nq.id], compare_mode="sum_gte", threshold_value=55.0)
+    db.add_all([r_sp, r_nq, r_nk, r_kc, r_btc, r_us])
+    db.commit()
+
+    assert len(evaluate_rebalance_rules(db, force_check=True, rule_id=r_sp.id)) == 1
+    assert len(evaluate_rebalance_rules(db, force_check=True, rule_id=r_nq.id)) == 0
+    assert len(evaluate_rebalance_rules(db, force_check=True, rule_id=r_nk.id)) == 1
+    assert len(evaluate_rebalance_rules(db, force_check=True, rule_id=r_kc.id)) == 1
+    assert len(evaluate_rebalance_rules(db, force_check=True, rule_id=r_btc.id)) == 0
+    us_alerts = evaluate_rebalance_rules(db, force_check=True, rule_id=r_us.id)
+    assert len(us_alerts) == 1
+    assert "57.00%" in us_alerts[0]["message"]
+
+
+def test_cash_asset_sync_search_and_zero_fee():
+    from app.services.market_data import fetch_historical_series, search_instruments, sync_all_assets
+
+    db = _make_memory_db()
+    hqb = Asset(code="CASH_HQB", name="天天基金活期宝", asset_type="cash", market="CASH", target_weight=10.0)
+    db.add(hqb)
+    db.flush()
+    db.add(Transaction(asset_id=hqb.id, tx_type="buy", tx_date=datetime(2025, 1, 1), shares=1000.0, price=1.0, amount=1000.0, fee=0.0))
+    db.commit()
+
+    res = sync_all_assets(db, asset_types=["cash"], include_details=True)
+    assert res["updated_count"] == 1
+    db.refresh(hqb)
+    assert hqb.price_cny == 1.0
+    assert hqb.change_pct == 0.0
+
+    hits = search_instruments("活期宝", asset_type="cash")
+    assert any(h["code"] == "CASH_HQB" for h in hits)
+
+    hist = fetch_historical_series("CASH_HQB", "cash", date(2025, 1, 1), date(2025, 1, 10))
+    assert len(hist) >= 5 and all(p == 1.0 for _, p in hist)
+
+    plan = calculate_rebalance_plan(db, mode="cashflow", cash_amount=500.0, use_groups=False)
+    assert plan["estimated_total_fee"] == 0.0
+
+
+def test_funding_cashflow_auto_deduct_and_drip_conservation():
+    from app.services import auto_dca as ad
+    from app.services.portfolio import get_portfolio_summary
+
+    db = _make_memory_db()
+    # 活期宝余额 ¥1000，标普500实盘 ¥1000 + 手动预留待滴灌 ¥400（绑定活期宝），BTC ¥500（不绑定活期宝）
+    hqb = Asset(
+        code="CASH_HQB", name="天天基金活期宝", asset_type="cash", market="CASH",
+        target_weight=10.0, current_price=1.0, price_cny=1.0,
+    )
+    db.add(hqb)
+    db.flush()
+
+    sp = Asset(
+        code="017641", name="摩根标普500A", asset_type="otc_fund",
+        target_weight=60.0, current_price=1.0, price_cny=1.0,
+        purchase_fee_discount=0.0, auto_dca_enabled=True,
+        dca_schedules=[{"frequency": "daily", "day": None, "amount": 50.0}],
+        reserved_budget=400.0, funding_asset_id=hqb.id,
+        nav_date="2026-12-07",
+    )
+    btc = Asset(
+        code="BTC", name="比特币", asset_type="crypto",
+        target_weight=30.0, current_price=500.0, price_cny=500.0,
+        auto_dca_enabled=True,
+        dca_schedules=[{"frequency": "daily", "day": None, "amount": 100.0}],
+        funding_asset_id=None,
+    )
+    db.add_all([sp, btc])
+    db.flush()
+
+    db.add_all([
+        Transaction(asset_id=hqb.id, tx_type="buy", tx_date=datetime(2026, 12, 1), shares=1000.0, price=1.0, amount=1000.0, fee=0.0),
+        Transaction(asset_id=sp.id, tx_type="buy", tx_date=datetime(2026, 12, 1), shares=1000.0, price=1.0, amount=1000.0, fee=0.0),
+        Transaction(asset_id=btc.id, tx_type="buy", tx_date=datetime(2026, 12, 1), shares=1.0, price=500.0, amount=500.0, fee=0.0),
+    ])
+    db.commit()
+
+    # 1. 验证会计守恒：总实盘 = 2500，总有效资产也必须 = 2500（活期宝冻结 -400 -> 有效 600；标普 +400 -> 有效 1400）
+    s1 = get_portfolio_summary(db)
+    assert abs(s1["total_market_value"] - 2500.0) < 0.01
+    assert abs(s1["total_effective_value"] - 2500.0) < 0.01
+    by_code1 = {a["code"]: a for a in s1["assets"]}
+    assert abs(by_code1["CASH_HQB"]["drip_reserved_out"] - 400.0) < 0.01
+    assert abs(by_code1["CASH_HQB"]["effective_market_value"] - 600.0) < 0.01
+    assert abs(by_code1["017641"]["effective_market_value"] - 1400.0) < 0.01
+
+    # 2. 执行每日自动定投：标普定投 ¥50（从活期宝扣 ¥50，待滴灌降为 350），BTC 定投 ¥100（独立，不扣活期宝）
+    res = ad.execute_auto_dca(db, target_date=date(2026, 12, 7), notify_webhook=False)
+    assert res["recorded_count"] == 2
+
+    s2 = get_portfolio_summary(db)
+    by_code2 = {a["code"]: a for a in s2["assets"]}
+    # 活期宝实盘从 1000 -> 950（只扣标普 ¥50，不扣 BTC ¥100），被占用待滴灌从 400 -> 350，有效机动现金仍恒定为 600！
+    assert abs(by_code2["CASH_HQB"]["market_value"] - 950.0) < 0.01
+    assert abs(by_code2["CASH_HQB"]["drip_reserved_out"] - 350.0) < 0.01
+    assert abs(by_code2["CASH_HQB"]["effective_market_value"] - 600.0) < 0.01
+    # 标普实盘 1050 + 待滴灌 350 = 有效 1400（纹丝不动！）
+    assert abs(by_code2["017641"]["market_value"] - 1050.0) < 0.01
+    assert abs(by_code2["017641"]["effective_market_value"] - 1400.0) < 0.01
+    # 组合总实盘 = 2600（仅新增 BTC 的 ¥100 外部资金），总有效资产同样 = 2600！
+    assert abs(s2["total_market_value"] - 2600.0) < 0.01
+    assert abs(s2["total_effective_value"] - 2600.0) < 0.01
+
+    # 3. 余额不足保护：尝试从活期宝扣 ¥2000，实扣 ¥950，余额归 0 不变负
+    f_res = ad.apply_funding_cashflow(db, hqb.id, sp, 2000.0, direction="debit", note_prefix="大额加仓")
+    assert f_res is not None
+    assert f_res["insufficient"] is True
+    assert abs(f_res["deducted"] - 950.0) < 0.01
+    assert abs(f_res["shortfall"] - 1050.0) < 0.01
+    assert abs(f_res["remaining"] - 0.0) < 0.01
+
+    # 4. 卖出回款测试：卖出回款 ¥300 自动回到活期宝
+    c_res = ad.apply_funding_cashflow(db, hqb.id, sp, 300.0, direction="credit", note_prefix="止盈回款")
+    assert c_res is not None
+    assert abs(c_res["remaining"] - 300.0) < 0.01
+
+
+
+

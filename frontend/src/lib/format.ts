@@ -34,6 +34,12 @@ export const ASSET_TYPE_META: Record<
     color: "#10B981",
     bg: "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300",
   },
+  cash: {
+    label: "现金 / 活期宝",
+    short: "现金",
+    color: "#14B8A6",
+    bg: "bg-teal-50 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300",
+  },
 };
 
 export const TX_TYPE_LABELS: Record<string, { label: string; badge: string }> = {
@@ -87,6 +93,7 @@ export function fmtShares(val: number | null | undefined, assetType?: string | n
 }
 
 export function getShareUnit(assetType?: string | null, code?: string | null): string {
+  if (assetType === "cash") return "元";
   if (assetType === "crypto") return (code || "币").toUpperCase();
   if (assetType === "gold" && code && !/^\d+$/.test(code)) return "克";
   if (assetType === "stock") return "股";

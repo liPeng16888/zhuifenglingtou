@@ -9,7 +9,7 @@ export interface InvestmentAccount {
   created_at?: string | null;
 }
 
-export type AssetType = "otc_fund" | "etf" | "gold" | "crypto" | "stock";
+export type AssetType = "otc_fund" | "etf" | "gold" | "crypto" | "stock" | "cash";
 
 export interface RedeemFeeTier {
   period: string;
@@ -120,8 +120,11 @@ export interface Asset {
   dca_is_completed?: boolean;
   dca_next_run?: DcaNextRun | null;
   reserved_budget?: number;
+  funding_asset_id?: number | null;
+  funding_asset_name?: string | null;
   drip_remaining_amount?: number;
   pending_drip_total?: number;
+  drip_reserved_out?: number;
   effective_market_value?: number;
   effective_weight?: number;
   effective_deviation?: number;
