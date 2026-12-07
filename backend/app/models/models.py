@@ -65,6 +65,8 @@ class Asset(Base):
     dca_strategy: Mapped[str] = mapped_column(String(24), default="normal")    # normal|smart_ma|target_profit
     dca_stop_mode: Mapped[str] = mapped_column(String(20), default="none")     # none|amount|periods
     dca_stop_value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # 手动预留的待执行加仓预算 (CNY)，用于未设满额暂停但已划拨资金慢慢加仓的场景，每次买入自动扣减
+    reserved_budget: Mapped[float] = mapped_column(Float, default=0.0)
 
     # 实时行情字段
     current_price: Mapped[float] = mapped_column(Float, default=0.0)  # 原币种现价/最新净值
@@ -189,6 +191,8 @@ class RebalanceRule(Base):
     threshold_max: Mapped[float | None] = mapped_column(Float, nullable=True)  # 区间上限
     # abs_deviation | rel_deviation | gt | gte | lt | lte | abs_gt | outside | changed
     compare_mode: Mapped[str] = mapped_column(String(24), default="abs_deviation")
+    # 仓位偏离规则是否计入待滴灌预算（有效仓位），默认 True 防止 QDII 限购滴灌期间误报
+    include_drip_budget: Mapped[bool] = mapped_column(Boolean, default=True)
     price_unit: Mapped[str | None] = mapped_column(String(16), nullable=True)  # cny | raw (如 BTC 用 USDT)
     custom_note: Mapped[str | None] = mapped_column(String(255), nullable=True)  # 触发时附加到 Webhook 的自定义提醒语
     schedule_desc: Mapped[str | None] = mapped_column(String(64), nullable=True)

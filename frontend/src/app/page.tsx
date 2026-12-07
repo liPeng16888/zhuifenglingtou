@@ -44,6 +44,7 @@ export default function DashboardPage() {
   const [txDefaultAsset, setTxDefaultAsset] = useState<number | undefined>(undefined);
   const [allocConfigOpen, setAllocConfigOpen] = useState(false);
   const [groupCreateOpen, setGroupCreateOpen] = useState(false);
+  const [allocView, setAllocView] = useState<"actual" | "effective">("effective");
 
   const loadData = useCallback(async () => {
     try {
@@ -141,16 +142,24 @@ export default function DashboardPage() {
   }, [data, dark]);
 
   // 自定义单品/组合配置环形图
+  const useEffectiveView = allocView === "effective";
+
   const donutOption = useMemo(() => {
-    const allocs = (data?.custom_allocations || []).filter((a) => a.market_value > 0);
+    const allocs = (data?.custom_allocations || []).filter((a) =>
+      useEffectiveView ? (a.effective_market_value ?? a.market_value) > 0 : a.market_value > 0
+    );
     return {
       tooltip: {
         trigger: "item",
         backgroundColor: dark ? "#0f172a" : "#ffffff",
         borderColor: dark ? "#334155" : "#e2e8f0",
         textStyle: { color: dark ? "#f8fafc" : "#0f172a", fontSize: 12 },
-        formatter: (p: { name: string; value: number; percent: number; data?: { extra?: string } }) =>
-          `${p.name}${p.data?.extra ? ` (${p.data.extra})` : ""}<br/>¥${Number(p.value).toLocaleString("zh-CN", { minimumFractionDigits: 2 })} (${p.percent}%)`,
+        formatter: (p: { name: string; value: number; percent: number; data?: { extra?: string; drip?: number } }) =>
+          `${p.name}${p.data?.extra ? ` (${p.data.extra})` : ""}<br/>¥${Number(p.value).toLocaleString("zh-CN", { minimumFractionDigits: 2 })} (${p.percent}%)${
+            useEffectiveView && p.data?.drip && p.data.drip > 0
+              ? `<br/><span style="color:#0284c7">含待滴灌 ¥${Number(p.data.drip).toLocaleString("zh-CN", { maximumFractionDigits: 0 })}</span>`
+              : ""
+          }`,
       },
       series: [
         {
@@ -166,14 +175,15 @@ export default function DashboardPage() {
           label: { show: false },
           data: allocs.map((a) => ({
             name: a.name,
-            value: a.market_value,
+            value: useEffectiveView ? (a.effective_market_value ?? a.market_value) : a.market_value,
             extra: a.item_type === "group" ? `组合合计·${a.member_count}只` : a.code,
+            drip: a.pending_drip_total ?? 0,
             itemStyle: { color: a.color || "#6366F1" },
           })),
         },
       ],
     };
-  }, [data, dark]);
+  }, [data, dark, useEffectiveView]);
 
   const holdings = useMemo(
     () => (data?.assets || []).filter((a) => a.is_holding || a.market_value > 0),
@@ -202,21 +212,27 @@ export default function DashboardPage() {
           asset: a,
         });
       }
-      if (Math.abs(a.weight_deviation) >= 4.0 && a.target_weight > 0) {
+      const dev = useEffectiveView
+        ? (a.effective_deviation ?? a.weight_deviation)
+        : a.weight_deviation;
+      const curW = useEffectiveView
+        ? (a.effective_weight ?? a.actual_weight)
+        : a.actual_weight;
+      if (Math.abs(dev) >= 4.0 && a.target_weight > 0) {
         list.push({
-          tag: a.weight_deviation > 0 ? "超配偏离" : "低配待补",
+          tag: dev > 0 ? "超配偏离" : "低配待补",
           tone:
-            a.weight_deviation > 0
+            dev > 0
               ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
               : "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300",
           title: `${a.name} (${a.code})`,
-          desc: `当前 ${a.actual_weight.toFixed(1)}% vs 目标 ${a.target_weight.toFixed(1)}%（偏离 ${fmtPct(a.weight_deviation)}）`,
+          desc: `${useEffectiveView && (a.pending_drip_total ?? 0) > 0 ? "有效" : "当前"} ${curW.toFixed(1)}% vs 目标 ${a.target_weight.toFixed(1)}%（偏离 ${fmtPct(dev)}）`,
           asset: a,
         });
       }
     }
     return list.slice(0, 6);
-  }, [data]);
+  }, [data, useEffectiveView]);
 
   if (loading) {
     return (
@@ -311,7 +327,10 @@ export default function DashboardPage() {
           {
             label: "总资产估值 (CNY)",
             value: fmtCNY(data?.total_market_value),
-            sub: `累计投入本金 ${fmtCNY(data?.total_cost_basis)}`,
+            sub:
+              (data?.total_pending_drip ?? 0) > 0
+                ? `本金 ${fmtCNY(data?.total_cost_basis, 0)} · 待滴灌 ${fmtCNY(data?.total_pending_drip, 0)}`
+                : `累计投入本金 ${fmtCNY(data?.total_cost_basis)}`,
             icon: Wallet,
             accent: "from-indigo-500/10 to-sky-500/5 text-indigo-600 dark:text-indigo-400",
           },
@@ -388,14 +407,48 @@ export default function DashboardPage() {
         </div>
 
         <div className="lg:col-span-6 glass-card rounded-3xl p-5 flex flex-col">
-          <div className="flex items-center justify-between gap-2 mb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <div className="min-w-0">
               <h2 className="text-sm font-bold text-slate-900 dark:text-white">资产配置与偏离</h2>
               <p className="text-[11px] text-slate-400 mt-0.5 truncate">
-                按自选单品或组合合计统计 · 实际 vs 目标占比
+                {useEffectiveView
+                  ? (data?.custom_allocation_pending_drip ?? 0) > 0
+                    ? `含待滴灌预算 ${fmtCNY(data?.custom_allocation_pending_drip, 0)} · 有效仓位 vs 目标占比`
+                    : "已开启含待滴灌口径（当前展示项待滴灌 ¥0，可在产品详情或调仓页设置）"
+                  : "纯实盘市值口径 · 实际 vs 目标占比"}
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
+              <div className="inline-flex items-center rounded-xl bg-slate-100 dark:bg-slate-800 p-0.5 text-[11px] font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setAllocView("actual")}
+                  className={`px-2 py-0.5 rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+                    allocView === "actual"
+                      ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs"
+                      : "text-slate-500 hover:text-slate-700 dark:text-slate-400"
+                  }`}
+                >
+                  实盘占比
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAllocView("effective")}
+                  className={`px-2 py-0.5 rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+                    allocView === "effective"
+                      ? "bg-white dark:bg-slate-900 text-sky-600 dark:text-sky-300 shadow-2xs"
+                      : "text-slate-500 hover:text-slate-700 dark:text-slate-400"
+                  }`}
+                  title="将满额暂停计划剩余金额和手动预留预算计入有效仓位，消除 QDII 限购滴灌期比例失真"
+                >
+                  含待滴灌
+                  {(data?.custom_allocation_pending_drip ?? 0) > 0 && (
+                    <span className="ml-1 text-[10px] text-sky-500">
+                      +{fmtCNY(data?.custom_allocation_pending_drip, 0)}
+                    </span>
+                  )}
+                </button>
+              </div>
               <button
                 onClick={() => setAllocConfigOpen(true)}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-indigo-500/20 dark:hover:text-indigo-300 transition-colors cursor-pointer whitespace-nowrap"
@@ -430,14 +483,37 @@ export default function DashboardPage() {
               <div className="relative w-[164px] shrink-0">
                 <EChartBox option={donutOption} height={164} />
                 <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-                  <span className="text-[10px] text-slate-400">配置合计</span>
-                  <span className="text-sm font-bold tabular-nums text-slate-900 dark:text-white">
-                    {data ? `${((data.custom_allocation_total ?? data.total_market_value) / 10000).toFixed(2)}万` : "--"}
+                  <span className="text-[10px] text-slate-400">
+                    {useEffectiveView ? "有效合计" : "配置合计"}
                   </span>
+                  <span className="text-sm font-bold tabular-nums text-slate-900 dark:text-white">
+                    {data
+                      ? `${(
+                          (useEffectiveView
+                            ? data.custom_allocation_effective_total ??
+                              data.total_effective_value ??
+                              data.total_market_value
+                            : data.custom_allocation_total ?? data.total_market_value) / 10000
+                        ).toFixed(2)}万`
+                      : "--"}
+                  </span>
+                  {useEffectiveView && (data?.custom_allocation_pending_drip ?? 0) > 0 && (
+                    <span className="text-[9px] text-sky-600 dark:text-sky-400 tabular-nums">
+                      含待滴灌 {fmtCNY(data?.custom_allocation_pending_drip, 0)}
+                    </span>
+                  )}
                 </div>
               </div>
               <div className="flex-1 min-w-0 w-full space-y-2.5 max-h-[240px] overflow-y-auto pr-1">
-                {(data?.custom_allocations || []).map((b) => (
+                {(data?.custom_allocations || []).map((b) => {
+                  const displayVal = useEffectiveView
+                    ? (b.effective_market_value ?? b.market_value)
+                    : b.market_value;
+                  const displayWeight = useEffectiveView
+                    ? (b.effective_weight ?? b.actual_weight)
+                    : b.actual_weight;
+                  const dripAmt = b.pending_drip_total ?? 0;
+                  return (
                   <div
                     key={b.id}
                     onClick={() => {
@@ -451,8 +527,8 @@ export default function DashboardPage() {
                     className="space-y-1 cursor-pointer group"
                     title={
                       b.item_type === "group"
-                        ? `${b.name}（含 ${b.member_names.join("、")}）· 合计 ${fmtCNY(b.market_value)}`
-                        : `${b.name} (${b.code}) · 市值 ${fmtCNY(b.market_value)}`
+                        ? `${b.name}（含 ${b.member_names.join("、")}）· 实盘 ${fmtCNY(b.market_value)}${dripAmt > 0 ? ` + 待滴灌 ${fmtCNY(dripAmt)}` : ""}`
+                        : `${b.name} (${b.code}) · 实盘 ${fmtCNY(b.market_value)}${dripAmt > 0 ? ` + 待滴灌 ${fmtCNY(dripAmt)}` : ""}`
                     }
                   >
                     <div className="flex items-center justify-between gap-2 text-xs">
@@ -466,14 +542,19 @@ export default function DashboardPage() {
                             {b.member_count}只合计
                           </span>
                         )}
+                        {useEffectiveView && dripAmt > 0 && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-sky-50 text-sky-600 dark:bg-sky-500/20 dark:text-sky-300 shrink-0 whitespace-nowrap tabular-nums">
+                            +滴灌 {fmtCNY(dripAmt, 0)}
+                          </span>
+                        )}
                       </span>
                       <span className="tabular-nums text-slate-500 dark:text-slate-400 shrink-0 whitespace-nowrap">
                         <span className="text-[11px] text-slate-400 mr-1.5">
-                          {b.market_value >= 10000
-                            ? `¥${(b.market_value / 10000).toFixed(2)}万`
-                            : fmtCNY(b.market_value, 0)}
+                          {displayVal >= 10000
+                            ? `¥${(displayVal / 10000).toFixed(2)}万`
+                            : fmtCNY(displayVal, 0)}
                         </span>
-                        <strong className="text-slate-900 dark:text-white">{b.actual_weight.toFixed(1)}%</strong>
+                        <strong className="text-slate-900 dark:text-white">{displayWeight.toFixed(1)}%</strong>
                         <span className="text-[11px]"> / {b.target_weight.toFixed(0)}%</span>
                       </span>
                     </div>
@@ -481,13 +562,14 @@ export default function DashboardPage() {
                       <div
                         className="h-full rounded-full transition-all duration-500"
                         style={{
-                          width: `${Math.min(100, b.actual_weight)}%`,
+                          width: `${Math.min(100, displayWeight)}%`,
                           backgroundColor: b.color,
                         }}
                       />
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -641,20 +723,36 @@ export default function DashboardPage() {
                         <div className={`text-[11px] ${getTrendColorClass(a.unrealized_pnl, cnColor)}`}>
                           {fmtSignedCNY(a.unrealized_pnl)} ({fmtPct(a.unrealized_pnl_pct)})
                         </div>
+                        {(a.pending_drip_total ?? 0) > 0 && (
+                          <div className="text-[10px] text-sky-600 dark:text-sky-400 mt-0.5">
+                            +待滴灌 {fmtCNY(a.pending_drip_total, 0)}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 pl-2 text-right tabular-nums">
-                        <div className="font-semibold text-slate-900 dark:text-white">
-                          {a.actual_weight.toFixed(1)}%
-                        </div>
-                        <div
-                          className={`text-[11px] ${
-                            Math.abs(a.weight_deviation) >= 5
-                              ? "text-amber-600 dark:text-amber-400 font-semibold"
-                              : "text-slate-400"
-                          }`}
-                        >
-                          目标 {a.target_weight.toFixed(0)}% ({fmtPct(a.weight_deviation, true, 1)})
-                        </div>
+                        {(() => {
+                          const w = useEffectiveView ? (a.effective_weight ?? a.actual_weight) : a.actual_weight;
+                          const d = useEffectiveView ? (a.effective_deviation ?? a.weight_deviation) : a.weight_deviation;
+                          return (
+                            <>
+                              <div className="font-semibold text-slate-900 dark:text-white">
+                                {w.toFixed(1)}%
+                                {useEffectiveView && (a.pending_drip_total ?? 0) > 0 && (
+                                  <span className="ml-1 text-[10px] font-medium text-sky-500">有效</span>
+                                )}
+                              </div>
+                              <div
+                                className={`text-[11px] ${
+                                  Math.abs(d) >= 5
+                                    ? "text-amber-600 dark:text-amber-400 font-semibold"
+                                    : "text-slate-400"
+                                }`}
+                              >
+                                目标 {a.target_weight.toFixed(0)}% ({fmtPct(d, true, 1)})
+                              </div>
+                            </>
+                          );
+                        })()}
                       </td>
                     </tr>
                   );

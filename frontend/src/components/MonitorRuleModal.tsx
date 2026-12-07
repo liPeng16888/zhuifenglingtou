@@ -122,7 +122,8 @@ export function describeRuleCondition(r: RebalanceRule): string {
     return "天天基金优惠申购费 / 管理费 / 托管费发生任意变动";
   }
   if (r.rule_type === "weight_deviation") {
-    return `${m === "rel_deviation" ? "相对" : "绝对"}偏离 ≥ ±${r.threshold_value}%`;
+    const modeTag = r.include_drip_budget === false ? "（仅实盘）" : "（含待滴灌）";
+    return `${m === "rel_deviation" ? "相对" : "绝对"}偏离 ≥ ±${r.threshold_value}%${modeTag}`;
   }
   return r.schedule_desc || "定期巡检";
 }
@@ -164,6 +165,7 @@ export function MonitorRuleForm({
   const [thresholdMin, setThresholdMin] = useState<string>("");
   const [thresholdMax, setThresholdMax] = useState<string>("");
   const [priceUnit, setPriceUnit] = useState<string>("cny");
+  const [includeDripBudget, setIncludeDripBudget] = useState<boolean>(true);
   const [cooldownHours, setCooldownHours] = useState<string>("24");
   const [name, setName] = useState<string>("");
   const [customNote, setCustomNote] = useState<string>("");
@@ -188,6 +190,7 @@ export function MonitorRuleForm({
       setThresholdMin(editingRule.threshold_min != null ? String(editingRule.threshold_min) : "");
       setThresholdMax(editingRule.threshold_max != null ? String(editingRule.threshold_max) : "");
       setPriceUnit(editingRule.price_unit || "cny");
+      setIncludeDripBudget(editingRule.include_drip_budget !== false);
       setCooldownHours(String(editingRule.cooldown_hours ?? 24));
       setName(editingRule.name || "");
       setCustomNote(editingRule.custom_note || "");
@@ -206,6 +209,7 @@ export function MonitorRuleForm({
       setSelectedAssetIds([]);
       setSelectedGroupIds([]);
     }
+    setIncludeDripBudget(true);
     setName("");
     setCustomNote("");
     setTargetSearch("");
@@ -342,6 +346,7 @@ export function MonitorRuleForm({
       threshold_max: compareMode === "outside" && thresholdMax !== "" ? parseFloat(thresholdMax) : null,
       compare_mode: compareMode,
       price_unit: ruleType === "price_target" ? priceUnit : "cny",
+      include_drip_budget: includeDripBudget,
       custom_note: customNote.trim() || null,
       cooldown_hours: parseInt(cooldownHours, 10) || 24,
       enabled: editingRule ? editingRule.enabled : true,
@@ -736,6 +741,24 @@ export function MonitorRuleForm({
           )}
         </div>
       </div>
+
+      {/* 仓位偏离专属：是否计入待滴灌预算 */}
+      {ruleType === "weight_deviation" && (
+        <label className="flex items-start gap-2 rounded-xl bg-sky-50/70 dark:bg-sky-500/10 border border-sky-200/70 dark:border-sky-500/20 px-3 py-2.5 text-xs text-sky-900 dark:text-sky-200 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={includeDripBudget}
+            onChange={(e) => setIncludeDripBudget(e.target.checked)}
+            className="mt-0.5 rounded border-sky-300 text-sky-600 focus:ring-sky-500"
+          />
+          <span>
+            <strong>计入待滴灌预算（有效仓位视角）</strong>
+            <span className="block text-[11px] text-sky-700/80 dark:text-sky-300/80 mt-0.5">
+              按「当前市值 + 满额/满期定投剩余 + 手动预留预算」计算占比，避免 QDII 限购滴灌期反复触发低配误报。
+            </span>
+          </span>
+        </label>
+      )}
 
       {/* 4. 冷却 + 名称 + 备忘 */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">

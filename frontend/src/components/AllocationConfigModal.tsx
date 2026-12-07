@@ -243,6 +243,11 @@ export function AllocationConfigModal({
                           <div className="text-[10px] text-slate-400 tabular-nums mt-0.5">
                             {item.item_type === "group" ? "合计市值 " : "市值 "}
                             {fmtCNY(item.market_value, 0)} · 实际占比 {item.actual_weight.toFixed(1)}%
+                            {(item.pending_drip_total ?? 0) > 0 && (
+                              <span className="text-sky-600 dark:text-sky-400">
+                                {" "}· +待滴灌 {fmtCNY(item.pending_drip_total, 0)} (有效 {(item.effective_weight ?? item.actual_weight).toFixed(1)}%)
+                              </span>
+                            )}
                           </div>
                         </div>
                       </div>

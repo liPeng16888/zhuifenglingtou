@@ -715,3 +715,108 @@ def test_multi_account_complete_isolation():
     assert "[实盘主账户]" in alerts1[0]["title"]
     assert db.query(AlertLog).filter(AlertLog.account_id == 1).count() == 1
     assert db.query(AlertLog).filter(AlertLog.account_id == 2).count() == 0
+
+
+def test_effective_weight_with_drip_budget_and_auto_deduct():
+    """验证 QDII 限购滴灌预算：满额暂停自动结转 + 手动预留预算 + 有效仓位防误报 + 调仓天数推算 + 自动抵扣"""
+    from app.services import auto_dca as ad
+    from app.services import rebalance as rb
+    from app.services.portfolio import enrich_assets, get_portfolio_summary
+
+    db = _make_memory_db()
+    # 场景：总目标 50% 黄金(不限购) + 50% 纳指QDII(限购 ¥10/日)
+    # 当前实盘：黄金 ¥1000 (76.9%)，纳指 ¥300 (23.1%)
+    # 但纳指正在进行滴灌：满额暂停计划目标 ¥800（已投 ¥300 → 剩余 ¥500）+ 手动预留 ¥200 = 待滴灌 ¥700
+    # 计入待滴灌后，纳指有效资产 = 300 + 700 = ¥1000 (50.0%)，黄金 = ¥1000 (50.0%)，完美平衡！
+    a_gold = Asset(
+        code="008701",
+        name="华夏黄金ETF联接A",
+        asset_type="otc_fund",
+        current_price=1.0,
+        price_cny=1.0,
+        nav_date="2026-12-07",
+        target_weight=50.0,
+    )
+    a_qdii = Asset(
+        code="016452",
+        name="南方纳斯达克100(QDII)A",
+        asset_type="otc_fund",
+        current_price=1.0,
+        price_cny=1.0,
+        nav_date="2026-12-07",
+        target_weight=50.0,
+        daily_limit_amount=10.0,
+        dca_schedules=[{"frequency": "daily", "day": None, "amount": 10.0}],
+        dca_initial_invested=300.0,
+        dca_initial_periods=30,
+        dca_stop_mode="amount",
+        dca_stop_value=800.0,
+        reserved_budget=200.0,
+        auto_dca_enabled=True,
+    )
+    db.add_all([a_gold, a_qdii])
+    db.flush()
+
+    db.add_all([
+        Transaction(asset_id=a_gold.id, tx_type="buy", tx_date=datetime(2026, 12, 1), shares=1000.0, price=1.0, amount=1000.0, fee=0),
+        Transaction(asset_id=a_qdii.id, tx_type="buy", tx_date=datetime(2026, 12, 1), shares=300.0, price=1.0, amount=300.0, fee=0),
+    ])
+
+    # 规则 1：默认含待滴灌（有效仓位偏离 0%，不应误报）
+    r_eff = RebalanceRule(
+        name="纳指偏离(含待滴灌)",
+        rule_type="weight_deviation",
+        asset_id=a_qdii.id,
+        target_asset_ids=[a_qdii.id],
+        threshold_value=5.0,
+        include_drip_budget=True,
+        enabled=True,
+    )
+    # 规则 2：仅实盘（实盘偏离 -26.9%，应触发告警）
+    r_act = RebalanceRule(
+        name="纳指偏离(仅实盘)",
+        rule_type="weight_deviation",
+        asset_id=a_qdii.id,
+        target_asset_ids=[a_qdii.id],
+        threshold_value=5.0,
+        include_drip_budget=False,
+        enabled=True,
+    )
+    db.add_all([r_eff, r_act])
+    db.commit()
+
+    # 1. 验证 portfolio 有效仓位核算
+    enriched = {x["code"]: x for x in enrich_assets(db)}
+    assert abs(enriched["016452"]["drip_remaining_amount"] - 500.0) < 0.01
+    assert abs(enriched["016452"]["pending_drip_total"] - 700.0) < 0.01
+    assert abs(enriched["016452"]["effective_market_value"] - 1000.0) < 0.01
+    assert abs(enriched["016452"]["effective_weight"] - 50.0) < 0.05
+    assert abs(enriched["016452"]["effective_deviation"]) < 0.05
+
+    summary = get_portfolio_summary(db)
+    assert abs(summary["total_pending_drip"] - 700.0) < 0.01
+    assert abs(summary["total_effective_value"] - 2000.0) < 0.01
+
+    # 2. 验证仓位偏离规则：含待滴灌不误报，仅实盘触发
+    res_eff = rb.evaluate_rebalance_rules(db, force_check=True, rule_id=r_eff.id)
+    assert len(res_eff) == 0
+    res_act = rb.evaluate_rebalance_rules(db, force_check=True, rule_id=r_act.id)
+    assert len(res_act) == 1
+
+    # 3. 验证增量调仓：追加 ¥400，含待滴灌时平均各分 ¥200（纳指推算需 20 个交易日）；不含待滴灌时全部 ¥400 挤给纳指
+    plan_eff = rb.calculate_rebalance_plan(db, mode="cashflow", cash_amount=400.0, use_groups=False, include_drip_budget=True)
+    act_map_eff = {a["code"]: a for a in plan_eff["actions"]}
+    assert abs(act_map_eff["008701"]["trade_amount"] - 200.0) < 1.0
+    assert abs(act_map_eff["016452"]["trade_amount"] - 200.0) < 1.0
+    assert act_map_eff["016452"]["estimated_drip_days"] == 20
+
+    plan_act = rb.calculate_rebalance_plan(db, mode="cashflow", cash_amount=400.0, use_groups=False, include_drip_budget=False)
+    act_map_act = {a["code"]: a for a in plan_act["actions"]}
+    assert abs(act_map_act["016452"]["trade_amount"] - 400.0) < 1.0
+
+    # 4. 验证自动定投记账 1 笔 ¥10 后：reserved_budget 自动从 200 抵扣为 190
+    dca_out = ad.execute_auto_dca(db, target_date=date(2026, 12, 7), notify_webhook=False)
+    assert dca_out["recorded_count"] == 1
+    db.refresh(a_qdii)
+    assert abs(a_qdii.reserved_budget - 190.0) < 0.01
+

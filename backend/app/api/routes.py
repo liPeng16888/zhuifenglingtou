@@ -42,6 +42,7 @@ from app.schemas.schemas import (
     AccountCreate,
     AccountOut,
     AccountUpdate,
+    AddDripBudgetRequest,
     AlertLogOut,
     AllocationItemCreate,
     AllocationItemUpdate,
@@ -406,6 +407,7 @@ def create_asset(
         dca_strategy=payload.dca_strategy,
         dca_stop_mode=payload.dca_stop_mode,
         dca_stop_value=payload.dca_stop_value,
+        reserved_budget=payload.reserved_budget,
         trade_commission_rate=payload.trade_commission_rate,
         spread_rate=payload.spread_rate,
         notes=payload.notes,
@@ -527,6 +529,37 @@ def sync_single_asset(
     sync_asset_details(db, asset)
     db.commit()
     settle_pending_transactions(db, asset_id=asset.id, notify_webhook=False, account_id=account_id)
+    items = enrich_assets(db, account_id=account_id)
+    for item in items:
+        if item["id"] == asset_id:
+            return item
+    raise HTTPException(status_code=404, detail="资产不存在")
+
+
+@router.post("/assets/{asset_id}/add-drip-budget", response_model=AssetOut)
+def add_asset_drip_budget(
+    asset_id: int,
+    payload: AddDripBudgetRequest,
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    """一键将调仓建议买入金额追加到产品的待滴灌预算（若已设满额暂停则直接叠加目标上限，否则计入手动预留预算）."""
+    asset = db.query(Asset).filter(Asset.id == asset_id, Asset.account_id == account_id).first()
+    if not asset:
+        raise HTTPException(status_code=404, detail="资产不存在")
+    amt = round(float(payload.amount), 2)
+    use_stop = payload.mode == "stop_amount" or (
+        payload.mode == "auto" and asset.dca_stop_mode == "amount" and (asset.dca_stop_value or 0) > 0
+    )
+    if use_stop:
+        asset.dca_stop_mode = "amount"
+        asset.dca_stop_value = round(float(asset.dca_stop_value or 0.0) + amt, 2)
+        if asset.dca_schedules or (asset.dca_amount or 0) > 0:
+            asset.auto_dca_enabled = True
+    else:
+        asset.reserved_budget = round(float(asset.reserved_budget or 0.0) + amt, 2)
+    db.add(asset)
+    db.commit()
     items = enrich_assets(db, account_id=account_id)
     for item in items:
         if item["id"] == asset_id:
@@ -724,6 +757,8 @@ def create_transaction(
     )
     if payload.tx_type in ("buy", "dca", "rebalance_buy"):
         asset.is_holding = True
+        if (asset.reserved_budget or 0.0) > 0:
+            asset.reserved_budget = round(max(0.0, float(asset.reserved_budget) - float(payload.amount)), 2)
     db.add(tx)
     db.add(asset)
     db.commit()
@@ -948,6 +983,7 @@ def rebalance_calculate(
         min_trade_amount=payload.min_trade_amount,
         use_groups=payload.use_groups,
         account_id=account_id,
+        include_drip_budget=payload.include_drip_budget,
     )
 
 
@@ -973,6 +1009,11 @@ def rebalance_execute(payload: RebalanceExecuteRequest, db: Session = Depends(ge
             continue
         tx_type = "rebalance_buy" if it.action == "buy" else "rebalance_sell"
         shares = round(it.trade_amount / it.price_cny, 8)
+        if it.action == "buy":
+            asset_row = db.query(Asset).filter(Asset.id == it.asset_id).first()
+            if asset_row and (asset_row.reserved_budget or 0.0) > 0:
+                asset_row.reserved_budget = round(max(0.0, float(asset_row.reserved_budget) - float(it.trade_amount)), 2)
+                db.add(asset_row)
         db.add(
             Transaction(
                 asset_id=it.asset_id,

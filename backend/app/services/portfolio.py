@@ -168,20 +168,50 @@ def enrich_assets(
     for tx in all_txs:
         tx_by_asset[tx.asset_id].append(tx)
 
+    from app.services.auto_dca import compute_dca_progress, get_effective_schedules
+
     metrics_map: dict[int, dict[str, float]] = {}
+    dca_prog_map: dict[int, dict[str, Any]] = {}
+    drip_map: dict[int, tuple[float, float, float]] = {}
     total_mv = 0.0
+    total_eff_mv = 0.0
     for a in assets:
         m = compute_asset_metrics(a, tx_by_asset[a.id])
+        prog = compute_dca_progress(a, tx_by_asset[a.id])
         metrics_map[a.id] = m
+        dca_prog_map[a.id] = prog
+
+        # 计算待滴灌资金：
+        # 1) 满额暂停：直接取剩余目标金额
+        # 2) 满期暂停：取剩余期数 × 单期定投金额
+        # 3) 加上可选的手动预留待买预算 (reserved_budget)
+        if prog.get("dca_remaining_amount") is not None:
+            drip_rem = round(max(0.0, float(prog["dca_remaining_amount"])), 2)
+        elif prog.get("dca_remaining_periods") is not None and prog["dca_remaining_periods"] > 0:
+            next_amt = float((prog.get("dca_next_run") or {}).get("amount") or 0.0)
+            if next_amt <= 0:
+                scheds = get_effective_schedules(a)
+                next_amt = float(scheds[0]["amount"]) if scheds else float(a.dca_amount or 0.0)
+            drip_rem = round(max(0.0, int(prog["dca_remaining_periods"]) * next_amt), 2)
+        else:
+            drip_rem = 0.0
+
+        manual_reserved = round(max(0.0, float(getattr(a, "reserved_budget", 0.0) or 0.0)), 2)
+        pending_drip_total = round(drip_rem + manual_reserved, 2)
+        eff_mv = round(m["market_value"] + pending_drip_total, 2)
+        drip_map[a.id] = (drip_rem, pending_drip_total, eff_mv)
+
         total_mv += m["market_value"]
+        total_eff_mv += eff_mv
 
     enriched: list[dict[str, Any]] = []
-    from app.services.auto_dca import compute_dca_progress
-
     for a in assets:
         m = metrics_map[a.id]
+        drip_rem, pending_drip_total, eff_mv = drip_map[a.id]
         actual_weight = round(m["market_value"] / total_mv * 100.0, 2) if total_mv > 0 else 0.0
         deviation = round(actual_weight - (a.target_weight or 0.0), 2)
+        eff_weight = round(eff_mv / total_eff_mv * 100.0, 2) if total_eff_mv > 0 else 0.0
+        eff_deviation = round(eff_weight - (a.target_weight or 0.0), 2)
         d = {c.name: getattr(a, c.name) for c in a.__table__.columns}
         d.update({
             "holding_shares": m["holding_shares"],
@@ -196,8 +226,13 @@ def enrich_assets(
             "daily_pnl": m["daily_pnl"],
             "actual_weight": actual_weight,
             "weight_deviation": deviation,
+            "drip_remaining_amount": drip_rem,
+            "pending_drip_total": pending_drip_total,
+            "effective_market_value": eff_mv,
+            "effective_weight": eff_weight,
+            "effective_deviation": eff_deviation,
         })
-        d.update(compute_dca_progress(a, tx_by_asset[a.id]))
+        d.update(dca_prog_map[a.id])
         enriched.append(d)
     return enriched
 
@@ -212,6 +247,7 @@ def enrich_groups(
         enriched_assets = enrich_assets(db, account_id=account_id)
     asset_map = {a["id"]: a for a in enriched_assets}
     total_mv = sum(a["market_value"] for a in enriched_assets)
+    total_eff_mv = sum(a.get("effective_market_value", a["market_value"]) for a in enriched_assets)
 
     gq = db.query(AssetGroup)
     if account_id is not None:
@@ -222,12 +258,15 @@ def enrich_groups(
         member_ids = [m.asset_id for m in g.members]
         members = [asset_map[aid] for aid in member_ids if aid in asset_map]
         mv = sum(m["market_value"] for m in members)
+        drip_total = sum(m.get("pending_drip_total", 0.0) for m in members)
+        eff_mv = mv + drip_total
         cost = sum(m["cost_basis"] for m in members)
         pnl = mv - cost
         pnl_pct = (pnl / cost * 100.0) if cost > 0 else 0.0
         daily_pnl = sum(m["daily_pnl"] for m in members)
         daily_pnl_pct = (daily_pnl / (mv - daily_pnl) * 100.0) if (mv - daily_pnl) > 0 else 0.0
         actual_w = (mv / total_mv * 100.0) if total_mv > 0 else 0.0
+        eff_w = (eff_mv / total_eff_mv * 100.0) if total_eff_mv > 0 else 0.0
         tw = g.target_weight or 0.0
 
         out.append({
@@ -237,6 +276,8 @@ def enrich_groups(
             "color": g.color or "#4F46E5",
             "target_weight": round(tw, 2),
             "market_value": round(mv, 2),
+            "pending_drip_total": round(drip_total, 2),
+            "effective_market_value": round(eff_mv, 2),
             "cost_basis": round(cost, 2),
             "unrealized_pnl": round(pnl, 2),
             "unrealized_pnl_pct": round(pnl_pct, 2),
@@ -244,6 +285,8 @@ def enrich_groups(
             "daily_pnl_pct": round(daily_pnl_pct, 2),
             "actual_weight": round(actual_w, 2),
             "weight_deviation": round(actual_w - tw, 2),
+            "effective_weight": round(eff_w, 2),
+            "effective_deviation": round(eff_w - tw, 2),
             "member_count": len(members),
             "asset_ids": [m["id"] for m in members],
             "members": [
@@ -253,6 +296,8 @@ def enrich_groups(
                     "name": m["name"],
                     "asset_type": m["asset_type"],
                     "market_value": m["market_value"],
+                    "pending_drip_total": m.get("pending_drip_total", 0.0),
+                    "effective_market_value": m.get("effective_market_value", m["market_value"]),
                     "unrealized_pnl": m["unrealized_pnl"],
                     "change_pct": m["change_pct"],
                     "daily_limit_amount": m.get("daily_limit_amount"),
@@ -358,6 +403,8 @@ def get_custom_allocations(
                 "code": f"组合 · {g['member_count']}只",
                 "color": row.color or g["color"] or color,
                 "market_value": g["market_value"],
+                "pending_drip_total": g.get("pending_drip_total", 0.0),
+                "effective_market_value": g.get("effective_market_value", g["market_value"]),
                 "cost_basis": g["cost_basis"],
                 "unrealized_pnl": g["unrealized_pnl"],
                 "daily_pnl": g["daily_pnl"],
@@ -380,6 +427,8 @@ def get_custom_allocations(
                 "asset_type": a["asset_type"],
                 "color": color,
                 "market_value": a["market_value"],
+                "pending_drip_total": a.get("pending_drip_total", 0.0),
+                "effective_market_value": a.get("effective_market_value", a["market_value"]),
                 "cost_basis": a["cost_basis"],
                 "unrealized_pnl": a["unrealized_pnl"],
                 "daily_pnl": a["daily_pnl"],
@@ -390,11 +439,16 @@ def get_custom_allocations(
             })
 
     alloc_total_mv = sum(x["market_value"] for x in resolved)
+    alloc_eff_total_mv = sum(x["effective_market_value"] for x in resolved)
+    alloc_drip_total = sum(x["pending_drip_total"] for x in resolved)
     alloc_target_sum = sum(x["target_weight"] for x in resolved)
     for item in resolved:
         aw = (item["market_value"] / alloc_total_mv * 100.0) if alloc_total_mv > 0 else 0.0
+        ew = (item["effective_market_value"] / alloc_eff_total_mv * 100.0) if alloc_eff_total_mv > 0 else 0.0
         item["actual_weight"] = round(aw, 2)
         item["deviation"] = round(aw - item["target_weight"], 2)
+        item["effective_weight"] = round(ew, 2)
+        item["effective_deviation"] = round(ew - item["target_weight"], 2)
 
     overlap_ids = seen_group_members.intersection(standalone_asset_ids)
     overlap_names = [asset_map[aid]["name"] for aid in overlap_ids if aid in asset_map]
@@ -402,6 +456,8 @@ def get_custom_allocations(
     return {
         "items": resolved,
         "total_value": round(alloc_total_mv, 2),
+        "effective_total_value": round(alloc_eff_total_mv, 2),
+        "total_pending_drip": round(alloc_drip_total, 2),
         "target_weight_sum": round(alloc_target_sum, 2),
         "overlap_warning": f"注意：{', '.join(overlap_names)} 同时作为单品和组合成员被计入，建议移除单品避免重复统计。" if overlap_names else None,
     }
@@ -525,8 +581,11 @@ def get_portfolio_summary(db: Session, account_id: int | None = None) -> dict[st
         elif i["dca_amount"] > 0:
             monthly_dca_budget += i["dca_amount"] * mult_map.get(i["dca_frequency"], 0.0)
 
+    total_pending_drip = round(sum(i.get("pending_drip_total", 0.0) for i in items), 2)
     return {
         "total_market_value": round(total_mv, 2),
+        "total_pending_drip": total_pending_drip,
+        "total_effective_value": round(total_mv + total_pending_drip, 2),
         "total_cost_basis": round(total_cost, 2),
         "total_unrealized_pnl": round(total_unrealized, 2),
         "total_return_pct": total_return_pct,
@@ -541,6 +600,8 @@ def get_portfolio_summary(db: Session, account_id: int | None = None) -> dict[st
         "groups": groups,
         "custom_allocations": custom_alloc["items"],
         "custom_allocation_total": custom_alloc["total_value"],
+        "custom_allocation_effective_total": custom_alloc["effective_total_value"],
+        "custom_allocation_pending_drip": custom_alloc["total_pending_drip"],
         "custom_allocation_target_sum": custom_alloc["target_weight_sum"],
         "custom_allocation_overlap_warning": custom_alloc["overlap_warning"],
         "timeline": timeline,

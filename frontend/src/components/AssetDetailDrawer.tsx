@@ -20,6 +20,7 @@ import {
   CalendarClock,
   Play,
   Plus,
+  Droplets,
 } from "lucide-react";
 import type { Asset, DcaScheduleItem } from "@/lib/types";
 import { api } from "@/lib/api";
@@ -76,6 +77,7 @@ export function AssetDetailDrawer({
   const [dcaStrategy, setDcaStrategy] = useState<"normal" | "smart_ma" | "target_profit">("normal");
   const [dcaStopMode, setDcaStopMode] = useState<"none" | "amount" | "periods">("none");
   const [dcaStopValue, setDcaStopValue] = useState("");
+  const [reservedBudget, setReservedBudget] = useState("0");
   const [customFee, setCustomFee] = useState("");
   const [lockPurchaseFee, setLockPurchaseFee] = useState(false);
 
@@ -92,6 +94,7 @@ export function AssetDetailDrawer({
     setDcaStrategy(asset.dca_strategy || "normal");
     setDcaStopMode(asset.dca_stop_mode || "none");
     setDcaStopValue(asset.dca_stop_value != null ? String(asset.dca_stop_value) : "");
+    setReservedBudget(String(asset.reserved_budget ?? 0));
     setLockPurchaseFee(Boolean(asset.lock_purchase_fee));
 
     if (asset.dca_schedules && asset.dca_schedules.length > 0) {
@@ -223,6 +226,7 @@ export function AssetDetailDrawer({
         dca_stop_mode: dcaStopMode,
         dca_stop_value:
           dcaStopMode !== "none" && dcaStopValue !== "" ? Math.max(0, parseFloat(dcaStopValue) || 0) : null,
+        reserved_budget: Math.max(0, parseFloat(reservedBudget) || 0),
       };
       const feeVal = parseFloat(customFee);
       if (!Number.isNaN(feeVal)) {
@@ -474,6 +478,11 @@ export function AssetDetailDrawer({
                 <div className="text-sm font-bold tabular-nums mt-1">
                   {detail.actual_weight.toFixed(1)}% <span className="text-slate-400 font-normal">/ {detail.target_weight.toFixed(1)}%</span>
                 </div>
+                {(detail.pending_drip_total ?? 0) > 0 && (
+                  <div className="text-[10px] text-sky-600 dark:text-sky-400 tabular-nums mt-0.5">
+                    有效 {(detail.effective_weight ?? detail.actual_weight).toFixed(1)}% (含滴灌 {fmtCNY(detail.pending_drip_total, 0)})
+                  </div>
+                )}
               </div>
               </div>
             </div>
@@ -1099,6 +1108,44 @@ export function AssetDetailDrawer({
                     />
                   </div>
                 )}
+              </div>
+
+              {/* 待滴灌预留预算（解决 QDII 限购滴灌期仓位失真） */}
+              <div className="rounded-xl bg-sky-50/60 dark:bg-sky-500/10 border border-sky-200/70 dark:border-sky-500/20 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-900 dark:text-sky-200">
+                    <Droplets className="w-3.5 h-3.5 text-sky-500" />
+                    待滴灌预算（用于有效仓位核算）
+                  </span>
+                  <span className="text-[11px] font-bold text-sky-700 dark:text-sky-300 tabular-nums">
+                    当前总计 {fmtCNY((detail.drip_remaining_amount ?? 0) + Math.max(0, parseFloat(reservedBudget) || 0))}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
+                  <div className="text-[11px] text-slate-600 dark:text-slate-300 space-y-0.5 tabular-nums">
+                    <div>
+                      满额/满期计划自动结转：<strong>{fmtCNY(detail.drip_remaining_amount ?? 0)}</strong>
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      若未设暂停目标或有额外加仓资金排队中，可填右侧手动预留；每次买入或自动定投后自动抵扣。
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-slate-500 dark:text-slate-400 mb-1">
+                      手动预留待买预算 (¥)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="10"
+                      aria-label="手动预留待买预算"
+                      value={reservedBudget}
+                      onChange={(e) => setReservedBudget(e.target.value)}
+                      placeholder="0"
+                      className="w-full rounded-xl border border-sky-200 dark:border-sky-500/30 bg-white dark:bg-slate-950 px-3 py-1.5 text-sm font-semibold tabular-nums outline-none focus:border-sky-500"
+                    />
+                  </div>
+                </div>
               </div>
 
               {/* 自动定投记账开关 */}

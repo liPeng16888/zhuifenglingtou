@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+import math
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -48,12 +49,14 @@ def calculate_rebalance_plan(
     min_trade_amount: float = 100.0,
     use_groups: bool = True,
     account_id: int | None = None,
+    include_drip_budget: bool = True,
 ) -> dict[str, Any]:
     """
     测算调仓方案：
     - mode == 'full': 存量再平衡（卖出超配 + 买入低配）
     - mode == 'cashflow': 现金流增量再平衡（仅用新增定投资金买低配，免卖出手续费）
     - use_groups == True: 自动将已建投资组合（AssetGroup）内的同品种产品仓位相加合并计算偏离与调仓金额
+    - include_drip_budget == True: 计入「待滴灌资金」（满额/满期暂停计划剩余 + 手动预留预算），防 QDII 限购滴灌期仓位失真与重复分配
     """
     items = enrich_assets(db, account_id=account_id)
     groups = enrich_groups(db, items, account_id=account_id) if use_groups else []
@@ -79,8 +82,10 @@ def calculate_rebalance_plan(
             if not member_items:
                 continue
             mv = round(sum(m["market_value"] for m in member_items), 2)
+            drip = round(sum(m.get("pending_drip_total", 0.0) for m in member_items), 2)
+            calc_val = round(mv + (drip if include_drip_budget else 0.0), 2)
             tw = float(g.get("target_weight") or 0.0)
-            if tw <= 0 and mv <= 0:
+            if tw <= 0 and calc_val <= 0:
                 continue
             best_buy = _pick_group_exec_member(member_items, "buy")
             best_sell = _pick_group_exec_member(member_items, "sell")
@@ -92,7 +97,9 @@ def calculate_rebalance_plan(
                 "name": g["name"],
                 "color": g.get("color") or "#4F46E5",
                 "asset_type": "group",
-                "market_value": mv,
+                "actual_market_value": mv,
+                "pending_drip_amount": drip,
+                "market_value": calc_val,
                 "target_weight": tw,
                 "price_cny": best_buy["price_cny"],
                 "members": member_items,
@@ -108,16 +115,22 @@ def calculate_rebalance_plan(
     for i in items:
         if i["id"] in grouped_asset_ids:
             continue
-        if (i.get("target_weight") or 0) > 0 or i["market_value"] > 0:
+        drip = round(float(i.get("pending_drip_total", 0.0) or 0.0), 2)
+        calc_val = round(i["market_value"] + (drip if include_drip_budget else 0.0), 2)
+        if (i.get("target_weight") or 0) > 0 or calc_val > 0:
             planned.append({
                 **i,
                 "item_type": "asset",
                 "group_id": None,
                 "color": None,
+                "actual_market_value": i["market_value"],
+                "pending_drip_amount": drip,
+                "market_value": calc_val,
                 "members": [],
             })
 
     total_mv = sum(i["market_value"] for i in planned)
+    total_pending_drip = round(sum(i.get("pending_drip_amount", 0.0) for i in planned), 2)
     for p in planned:
         p["actual_weight"] = round(p["market_value"] / total_mv * 100.0, 2) if total_mv > 0 else 0.0
 
@@ -128,6 +141,8 @@ def calculate_rebalance_plan(
         return {
             "mode": mode,
             "use_groups": bool(use_groups and groups),
+            "include_drip_budget": include_drip_budget,
+            "total_pending_drip": total_pending_drip,
             "group_count": len(groups),
             "current_total_value": round(total_mv, 2),
             "post_total_value": round(total_mv + (cash_amount if mode == "cashflow" else 0.0), 2),
@@ -165,6 +180,8 @@ def calculate_rebalance_plan(
         total_est_fee += est_fee
 
         note_list: list[str] = []
+        est_drip_days: int | None = None
+        combined_limit_val: float | None = None
         if action_type == "buy":
             if is_group:
                 open_members = [m for m in item["members"] if m.get("purchase_status") != "暂停申购"]
@@ -175,20 +192,33 @@ def calculate_rebalance_plan(
                     has_unlimited = any(m.get("daily_limit_amount") is None for m in open_members)
                     if not has_unlimited:
                         combined_limit = sum(float(m.get("daily_limit_amount") or 0.0) for m in open_members)
-                        if trade_amt > combined_limit:
+                        combined_limit_val = round(combined_limit, 2)
+                        if combined_limit > 0 and trade_amt > combined_limit:
+                            est_drip_days = math.ceil(trade_amt / combined_limit)
                             note_list.append(
-                                f"组内合计单日限购 ¥{combined_limit:,.0f}，建议跨基金分多日定投"
+                                f"组内合计单日限购 ¥{combined_limit:,.0f}，预计需分 {est_drip_days} 个交易日滴灌"
                             )
                             warnings.append(
-                                f"合并品种「{item['name']}」建议买入 ¥{trade_amt:,.0f} 超出组内合计单日限购 ¥{combined_limit:,.0f}"
+                                f"合并品种「{item['name']}」建议买入 ¥{trade_amt:,.0f} 超出组内合计单日限购 ¥{combined_limit:,.0f}（需约 {est_drip_days} 个交易日）"
                             )
             else:
                 if item.get("purchase_status") == "暂停申购":
                     note_list.append("当前暂停申购，无法执行")
                     warnings.append(f"{item['name']}({item['code']}) 当前暂停申购")
                 elif item.get("daily_limit_amount") and trade_amt > item["daily_limit_amount"]:
-                    note_list.append(f"超出单日限购 ¥{item['daily_limit_amount']:,.0f}，建议分多日定投")
-                    warnings.append(f"{item['name']} 建议买入 ¥{trade_amt:,.0f} 超出单日限购 ¥{item['daily_limit_amount']:,.0f}")
+                    lim = float(item["daily_limit_amount"])
+                    combined_limit_val = round(lim, 2)
+                    if lim > 0:
+                        est_drip_days = math.ceil(trade_amt / lim)
+                    note_list.append(
+                        f"超出单日限购 ¥{lim:,.0f}，预计需分 {est_drip_days} 个交易日滴灌"
+                        if est_drip_days
+                        else f"超出单日限购 ¥{lim:,.0f}，建议分多日定投"
+                    )
+                    warnings.append(
+                        f"{item['name']} 建议买入 ¥{trade_amt:,.0f} 超出单日限购 ¥{lim:,.0f}"
+                        + (f"（约 {est_drip_days} 个交易日）" if est_drip_days else "")
+                    )
                 if item.get("premium_rate") is not None and item["premium_rate"] >= 2.0:
                     note_list.append(f"场内高溢价 {item['premium_rate']:.2f}%，注意溢价回落风险")
                     warnings.append(f"{item['name']}({item['code']}) 当前场内溢价率高达 {item['premium_rate']:.2f}%")
@@ -206,7 +236,15 @@ def calculate_rebalance_plan(
                 "code": m["code"],
                 "name": m["name"],
                 "market_value": m["market_value"],
-                "actual_weight": round(m["market_value"] / total_mv * 100.0, 2) if total_mv > 0 else 0.0,
+                "pending_drip_amount": m.get("pending_drip_total", 0.0),
+                "actual_weight": round(
+                    (m["market_value"] + (m.get("pending_drip_total", 0.0) if include_drip_budget else 0.0))
+                    / total_mv
+                    * 100.0,
+                    2,
+                )
+                if total_mv > 0
+                else 0.0,
                 "daily_limit_amount": m.get("daily_limit_amount"),
                 "purchase_status": m.get("purchase_status"),
             }
@@ -223,6 +261,8 @@ def calculate_rebalance_plan(
             "asset_type": item["asset_type"],
             "recommended_member_name": f"{exec_item['name']} ({exec_item['code']})" if is_group else None,
             "members": member_summaries,
+            "actual_market_value": item.get("actual_market_value", item["market_value"]),
+            "pending_drip_amount": item.get("pending_drip_amount", 0.0),
             "current_value": item["market_value"],
             "current_weight": item["actual_weight"],
             "target_weight": round(norm_target, 2),
@@ -232,6 +272,8 @@ def calculate_rebalance_plan(
             "estimated_shares": est_shares,
             "estimated_fee": est_fee,
             "fee_rate_pct": fee_rate,
+            "estimated_drip_days": est_drip_days,
+            "daily_limit_combined": combined_limit_val,
             "post_weight": post_weight,
             "price_cny": exec_price,
             "risk_note": "；".join(note_list) if note_list else None,
@@ -273,6 +315,8 @@ def calculate_rebalance_plan(
     return {
         "mode": mode,
         "use_groups": bool(use_groups and groups),
+        "include_drip_budget": include_drip_budget,
+        "total_pending_drip": total_pending_drip,
         "group_count": len(groups),
         "current_total_value": round(total_mv, 2),
         "post_total_value": round(post_total, 2),
@@ -469,32 +513,40 @@ def _evaluate_single_rule_against_items(
 
     elif rule.rule_type == "weight_deviation":
         breached = []
+        use_drip = getattr(rule, "include_drip_budget", True)
+        if use_drip is None:
+            use_drip = True
         for it in candidates:
             tw = it.get("target_weight") or 0.0
-            aw = it.get("actual_weight") or 0.0
+            aw = (
+                it.get("effective_weight", it.get("actual_weight") or 0.0)
+                if use_drip
+                else (it.get("actual_weight") or 0.0)
+            )
             if tw <= 0 and aw <= 0:
                 continue
             abs_dev = aw - tw
             if rule.compare_mode == "rel_deviation" and tw > 0:
                 rel_dev = abs(abs_dev) / tw * 100.0
                 if rel_dev >= rule.threshold_value:
-                    breached.append((it, abs_dev, f"相对偏离 {rel_dev:.1f}%"))
+                    breached.append((it, aw, abs_dev, f"相对偏离 {rel_dev:.1f}%"))
             else:
                 if abs(abs_dev) >= rule.threshold_value:
-                    breached.append((it, abs_dev, f"绝对偏离 {abs_dev:+.2f}%"))
+                    breached.append((it, aw, abs_dev, f"绝对偏离 {abs_dev:+.2f}%"))
         if breached:
-            breached.sort(key=lambda x: abs(x[1]), reverse=True)
+            breached.sort(key=lambda x: abs(x[2]), reverse=True)
             top_it = breached[0][0]
             hit_asset_id = top_it["id"]
-            hit_severity = "critical" if abs(breached[0][1]) >= rule.threshold_value * 1.5 else "warning"
+            hit_severity = "critical" if abs(breached[0][2]) >= rule.threshold_value * 1.5 else "warning"
             lines = [
-                f"- **{it['name']} ({it['code']})**：当前 {it['actual_weight']:.2f}% vs 目标 {it['target_weight']:.2f}%（{desc}）"
-                for it, _, desc in breached[:5]
+                f"- **{it['name']} ({it['code']})**：{'有效占比' if use_drip and it.get('pending_drip_total', 0) > 0 else '当前'} {used_aw:.2f}% vs 目标 {it['target_weight']:.2f}%（{desc}"
+                + (f"，含待滴灌 ¥{it['pending_drip_total']:,.0f}）" if use_drip and it.get("pending_drip_total", 0) > 0 else "）")
+                for it, used_aw, _, desc in breached[:5]
             ]
             hit_title = f"仓位偏离触发调仓提醒：{rule.name}"
-            hit_msg = f"共有 {len(breached)} 个资产触发仓位偏离阈值（±{rule.threshold_value}%）：\n" + "\n".join(lines)
-            over = [it["name"] for it, dev, _ in breached if dev > 0]
-            under = [it["name"] for it, dev, _ in breached if dev < 0]
+            hit_msg = f"共有 {len(breached)} 个资产触发仓位偏离阈值（±{rule.threshold_value}%{' · 已计入待滴灌预算' if use_drip else ''}）：\n" + "\n".join(lines)
+            over = [it["name"] for it, _, dev, _ in breached if dev > 0]
+            under = [it["name"] for it, _, dev, _ in breached if dev < 0]
             parts = []
             if under:
                 parts.append(f"优先增量定投低配标的：{', '.join(under[:3])}")
@@ -636,6 +688,8 @@ def _group_to_rule_candidate(g: dict[str, Any]) -> dict[str, Any]:
         "unrealized_pnl": g.get("unrealized_pnl", 0.0),
         "unrealized_pnl_pct": g.get("unrealized_pnl_pct", 0.0),
         "actual_weight": g.get("actual_weight", 0.0),
+        "effective_weight": g.get("effective_weight", g.get("actual_weight", 0.0)),
+        "pending_drip_total": g.get("pending_drip_total", 0.0),
         "target_weight": g.get("target_weight", 0.0),
         "premium_rate": None,
         "pe_ttm": None,

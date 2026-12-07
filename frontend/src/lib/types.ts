@@ -119,6 +119,12 @@ export interface Asset {
   dca_remaining_periods?: number | null;
   dca_is_completed?: boolean;
   dca_next_run?: DcaNextRun | null;
+  reserved_budget?: number;
+  drip_remaining_amount?: number;
+  pending_drip_total?: number;
+  effective_market_value?: number;
+  effective_weight?: number;
+  effective_deviation?: number;
 }
 
 export interface AllocationBucket {
@@ -152,6 +158,8 @@ export interface AssetGroupMemberSummary {
   name: string;
   asset_type: AssetType;
   market_value: number;
+  pending_drip_total?: number;
+  effective_market_value?: number;
   unrealized_pnl: number;
   change_pct: number;
   daily_limit_amount?: number | null;
@@ -166,6 +174,8 @@ export interface AssetGroup {
   color: string;
   target_weight: number;
   market_value: number;
+  pending_drip_total?: number;
+  effective_market_value?: number;
   cost_basis: number;
   unrealized_pnl: number;
   unrealized_pnl_pct: number;
@@ -173,6 +183,8 @@ export interface AssetGroup {
   daily_pnl_pct: number;
   actual_weight: number;
   weight_deviation: number;
+  effective_weight?: number;
+  effective_deviation?: number;
   member_count: number;
   asset_ids: number[];
   members: AssetGroupMemberSummary[];
@@ -189,12 +201,16 @@ export interface CustomAllocationItem {
   asset_type?: AssetType;
   color: string;
   market_value: number;
+  pending_drip_total?: number;
+  effective_market_value?: number;
   cost_basis: number;
   unrealized_pnl: number;
   daily_pnl: number;
   target_weight: number;
   actual_weight: number;
   deviation: number;
+  effective_weight?: number;
+  effective_deviation?: number;
   member_count: number;
   member_names: string[];
   sort_order: number;
@@ -209,6 +225,8 @@ export interface CustomAllocationResponse {
 
 export interface DashboardData {
   total_market_value: number;
+  total_pending_drip?: number;
+  total_effective_value?: number;
   total_cost_basis: number;
   total_unrealized_pnl: number;
   total_return_pct: number;
@@ -223,6 +241,8 @@ export interface DashboardData {
   groups: AssetGroup[];
   custom_allocations: CustomAllocationItem[];
   custom_allocation_total: number;
+  custom_allocation_effective_total?: number;
+  custom_allocation_pending_drip?: number;
   custom_allocation_target_sum: number;
   custom_allocation_overlap_warning?: string | null;
   timeline: { date: string; invested: number; value: number }[];
@@ -274,6 +294,8 @@ export interface RebalanceAction {
   asset_type: AssetType | "group";
   recommended_member_name?: string | null;
   members?: RebalanceActionMember[];
+  actual_market_value?: number;
+  pending_drip_amount?: number;
   current_value: number;
   current_weight: number;
   target_weight: number;
@@ -283,6 +305,8 @@ export interface RebalanceAction {
   estimated_shares: number;
   estimated_fee: number;
   fee_rate_pct: number;
+  estimated_drip_days?: number | null;
+  daily_limit_combined?: number | null;
   post_weight: number;
   price_cny: number;
   risk_note?: string | null;
@@ -291,6 +315,8 @@ export interface RebalanceAction {
 export interface RebalancePlan {
   mode: "cashflow" | "full";
   use_groups?: boolean;
+  include_drip_budget?: boolean;
+  total_pending_drip?: number;
   group_count?: number;
   current_total_value: number;
   post_total_value: number;
@@ -334,6 +360,7 @@ export interface RebalanceRule {
   threshold_min?: number | null;
   threshold_max?: number | null;
   compare_mode: string;
+  include_drip_budget?: boolean;
   price_unit?: string | null;
   custom_note?: string | null;
   schedule_desc?: string | null;

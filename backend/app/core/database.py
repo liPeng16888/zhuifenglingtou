@@ -33,11 +33,13 @@ def ensure_schema_migrations():
             ("custom_note", "VARCHAR(255)"),
             ("target_asset_ids", json_col_type),
             ("target_group_ids", json_col_type),
+            ("include_drip_budget", "BOOLEAN DEFAULT TRUE"),
         ]
         with engine.begin() as conn:
             for col_name, col_type in additions:
                 if col_name not in existing:
                     conn.execute(text(f"ALTER TABLE rebalance_rules ADD COLUMN {col_name} {col_type}"))
+            conn.execute(text("UPDATE rebalance_rules SET include_drip_budget = TRUE WHERE include_drip_budget IS NULL"))
 
     if "assets" in table_names:
         existing_asset_cols = {c["name"] for c in insp.get_columns("assets")}
@@ -56,11 +58,13 @@ def ensure_schema_migrations():
             ("dca_strategy", "VARCHAR(24) DEFAULT 'normal'"),
             ("dca_stop_mode", "VARCHAR(20) DEFAULT 'none'"),
             ("dca_stop_value", "FLOAT"),
+            ("reserved_budget", "FLOAT DEFAULT 0"),
         ]
         with engine.begin() as conn:
             for col_name, col_type in asset_additions:
                 if col_name not in existing_asset_cols:
                     conn.execute(text(f"ALTER TABLE assets ADD COLUMN {col_name} {col_type}"))
+            conn.execute(text("UPDATE assets SET reserved_budget = 0 WHERE reserved_budget IS NULL"))
 
     if "transactions" in table_names:
         existing_tx_cols = {c["name"] for c in insp.get_columns("transactions")}

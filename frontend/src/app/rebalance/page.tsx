@@ -12,6 +12,7 @@ import {
   FolderKanban,
   Layers,
   Pencil,
+  Droplets,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import type {
@@ -32,6 +33,8 @@ export default function RebalancePage() {
   const [assets, setAssets] = useState<Asset[]>([]);
   const [groups, setGroups] = useState<AssetGroup[]>([]);
   const [useGroups, setUseGroups] = useState(true);
+  const [includeDrip, setIncludeDrip] = useState(true);
+  const [addingDripId, setAddingDripId] = useState<number | null>(null);
   const [weights, setWeights] = useState<Record<number, number>>({});
   const [groupWeights, setGroupWeights] = useState<Record<number, number>>({});
   const [mode, setMode] = useState<"cashflow" | "full">("cashflow");
@@ -84,12 +87,13 @@ export default function RebalancePage() {
   }, [toast]);
 
   const recalc = useCallback(
-    async (m: "cashflow" | "full", cash: number, mergeGroups: boolean) => {
+    async (m: "cashflow" | "full", cash: number, mergeGroups: boolean, withDrip: boolean) => {
       try {
         const res = await api.calculateRebalance({
           mode: m,
           cash_amount: cash,
           use_groups: mergeGroups,
+          include_drip_budget: withDrip,
         });
         setPlan(res);
       } catch (err: unknown) {
@@ -104,8 +108,8 @@ export default function RebalancePage() {
   }, [loadAll]);
 
   useEffect(() => {
-    recalc(mode, parseFloat(cashAmount) || 0, useGroups);
-  }, [mode, cashAmount, useGroups, assets.length, groups.length, recalc]);
+    recalc(mode, parseFloat(cashAmount) || 0, useGroups, includeDrip);
+  }, [mode, cashAmount, useGroups, includeDrip, assets.length, groups.length, recalc]);
 
   // 已被合并品种纳管的资产 ID（用于合并模式下隐藏重复单品、汇总计算权重）
   const groupedAssetIds = useMemo(() => {
@@ -133,11 +137,23 @@ export default function RebalancePage() {
     [assets, groupedAssetIds]
   );
 
-  const totalPortfolioMv = useMemo(() => {
-    const groupMv = visibleGroups.reduce((acc, g) => acc + (g.market_value || 0), 0);
-    const singleMv = plannedAssets.reduce((acc, a) => acc + (a.market_value || 0), 0);
-    return groupMv + singleMv;
+  const totalPendingDrip = useMemo(() => {
+    const groupDrip = visibleGroups.reduce((acc, g) => acc + (g.pending_drip_total || 0), 0);
+    const singleDrip = plannedAssets.reduce((acc, a) => acc + (a.pending_drip_total || 0), 0);
+    return groupDrip + singleDrip;
   }, [visibleGroups, plannedAssets]);
+
+  const totalPortfolioMv = useMemo(() => {
+    const groupMv = visibleGroups.reduce(
+      (acc, g) => acc + (g.market_value || 0) + (includeDrip ? g.pending_drip_total || 0 : 0),
+      0
+    );
+    const singleMv = plannedAssets.reduce(
+      (acc, a) => acc + (a.market_value || 0) + (includeDrip ? a.pending_drip_total || 0 : 0),
+      0
+    );
+    return groupMv + singleMv;
+  }, [visibleGroups, plannedAssets, includeDrip]);
 
   const weightSum = useMemo(() => {
     const gSum = visibleGroups.reduce((acc, g) => acc + (Number(groupWeights[g.id]) || 0), 0);
@@ -159,11 +175,29 @@ export default function RebalancePage() {
       await api.saveTargetWeights(assetWeightsPayload, groupWeightsPayload);
       toast("目标配比已保存并重新测算调仓方案", "success");
       await loadAll();
-      await recalc(mode, parseFloat(cashAmount) || 0, useGroups);
+      await recalc(mode, parseFloat(cashAmount) || 0, useGroups, includeDrip);
     } catch (err: unknown) {
       toast(err instanceof Error ? err.message : "保存权重失败", "error");
     } finally {
       setSavingWeights(false);
+    }
+  };
+
+  const handleAddDripBudget = async (assetId: number, amount: number) => {
+    if (!assetId || amount <= 0) return;
+    setAddingDripId(assetId);
+    try {
+      const updated = await api.addDripBudget(assetId, Number(amount.toFixed(2)));
+      toast(
+        `已将 ${fmtCNY(amount)} 计入「${updated.name}」的待滴灌预算（当前总待滴灌 ${fmtCNY(updated.pending_drip_total ?? 0)}）`,
+        "success"
+      );
+      await loadAll();
+      await recalc(mode, parseFloat(cashAmount) || 0, useGroups, includeDrip);
+    } catch (err: unknown) {
+      toast(err instanceof Error ? err.message : "计入待滴灌失败", "error");
+    } finally {
+      setAddingDripId(null);
     }
   };
 
@@ -317,41 +351,65 @@ export default function RebalancePage() {
             </span>
           </div>
 
-          {/* 合并同品种工具条 */}
-          <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-2xl bg-indigo-50/60 dark:bg-indigo-500/10 border border-indigo-100/80 dark:border-indigo-500/20">
-            <label className="inline-flex items-center gap-2 text-xs font-semibold text-indigo-900 dark:text-indigo-200 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={useGroups}
-                onChange={(e) => setUseGroups(e.target.checked)}
-                className="rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500"
-              />
-              <Layers className="w-3.5 h-3.5 text-indigo-500" />
-              <span>合并同品种仓位计算</span>
-              {groups.length > 0 && (
-                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300">
-                  {groups.length} 组
+          {/* 合并同品种 & 待滴灌预算工具条 */}
+          <div className="space-y-2 p-2.5 rounded-2xl bg-indigo-50/60 dark:bg-indigo-500/10 border border-indigo-100/80 dark:border-indigo-500/20">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-indigo-900 dark:text-indigo-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={useGroups}
+                  onChange={(e) => setUseGroups(e.target.checked)}
+                  className="rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500"
+                />
+                <Layers className="w-3.5 h-3.5 text-indigo-500" />
+                <span>合并同品种仓位计算</span>
+                {groups.length > 0 && (
+                  <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300">
+                    {groups.length} 组
+                  </span>
+                )}
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingGroup(null);
+                  setGroupModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-semibold bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-500/30 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100/60 dark:hover:bg-indigo-500/20 cursor-pointer"
+              >
+                <FolderKanban className="w-3 h-3" />
+                + 合并同品种
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-indigo-100/80 dark:border-indigo-500/20">
+              <label
+                className="inline-flex items-center gap-2 text-xs font-semibold text-sky-900 dark:text-sky-200 cursor-pointer"
+                title="将满额/满期暂停定投计划的剩余待买金额与手动预留预算计入有效仓位，防止 QDII 限购滴灌期仓位比例失真"
+              >
+                <input
+                  type="checkbox"
+                  checked={includeDrip}
+                  onChange={(e) => setIncludeDrip(e.target.checked)}
+                  className="rounded border-sky-300 text-sky-600 focus:ring-sky-500"
+                />
+                <Droplets className="w-3.5 h-3.5 text-sky-500" />
+                <span>计入待滴灌预算（防 QDII 限购失真）</span>
+              </label>
+              {totalPendingDrip > 0 && (
+                <span className="text-[10px] px-2 py-0.5 rounded-full font-semibold bg-sky-100 dark:bg-sky-500/25 text-sky-700 dark:text-sky-300 tabular-nums">
+                  待滴灌 {fmtCNY(totalPendingDrip, 0)}
                 </span>
               )}
-            </label>
-            <button
-              type="button"
-              onClick={() => {
-                setEditingGroup(null);
-                setGroupModalOpen(true);
-              }}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-semibold bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-500/30 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100/60 dark:hover:bg-indigo-500/20 cursor-pointer"
-            >
-              <FolderKanban className="w-3 h-3" />
-              + 合并同品种
-            </button>
+            </div>
           </div>
 
           <div className="space-y-2.5">
             {/* 合并品种卡片 */}
             {visibleGroups.map((g) => {
               const wVal = groupWeights[g.id] ?? 0;
-              const actualW = totalPortfolioMv > 0 ? (g.market_value / totalPortfolioMv) * 100 : g.actual_weight;
+              const dripAmt = g.pending_drip_total || 0;
+              const itemVal = (g.market_value || 0) + (includeDrip ? dripAmt : 0);
+              const actualW = totalPortfolioMv > 0 ? (itemVal / totalPortfolioMv) * 100 : g.actual_weight;
               const dev = actualW - wVal;
               return (
                 <div
@@ -405,7 +463,8 @@ export default function RebalancePage() {
                   {/* 成员仓位相加明细 */}
                   <div className="flex flex-wrap gap-1">
                     {g.members.map((m) => {
-                      const mw = totalPortfolioMv > 0 ? (m.market_value / totalPortfolioMv) * 100 : 0;
+                      const mVal = (m.market_value || 0) + (includeDrip ? m.pending_drip_total || 0 : 0);
+                      const mw = totalPortfolioMv > 0 ? (mVal / totalPortfolioMv) * 100 : 0;
                       return (
                         <span
                           key={m.id}
@@ -422,7 +481,16 @@ export default function RebalancePage() {
 
                   <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                     <span>
-                      合并实际：<strong className="text-slate-800 dark:text-slate-200">{actualW.toFixed(1)}%</strong> ({fmtCNY(g.market_value, 0)})
+                      {includeDrip && dripAmt > 0 ? (
+                        <>
+                          有效占比：<strong className="text-sky-700 dark:text-sky-300">{actualW.toFixed(1)}%</strong>{" "}
+                          (实盘 {fmtCNY(g.market_value, 0)} + 待滴灌 {fmtCNY(dripAmt, 0)})
+                        </>
+                      ) : (
+                        <>
+                          合并实际：<strong className="text-slate-800 dark:text-slate-200">{actualW.toFixed(1)}%</strong> ({fmtCNY(g.market_value, 0)})
+                        </>
+                      )}
                     </span>
                     <span
                       className={
@@ -442,7 +510,9 @@ export default function RebalancePage() {
             {plannedAssets.map((a) => {
               const meta = ASSET_TYPE_META[a.asset_type];
               const wVal = weights[a.id] ?? 0;
-              const actualW = totalPortfolioMv > 0 ? (a.market_value / totalPortfolioMv) * 100 : a.actual_weight;
+              const dripAmt = a.pending_drip_total || 0;
+              const itemVal = (a.market_value || 0) + (includeDrip ? dripAmt : 0);
+              const actualW = totalPortfolioMv > 0 ? (itemVal / totalPortfolioMv) * 100 : a.actual_weight;
               const dev = actualW - wVal;
               return (
                 <div
@@ -472,7 +542,16 @@ export default function RebalancePage() {
                     </div>
                   </div>
                   <div className="flex items-center justify-between text-[11px] text-slate-400 tabular-nums">
-                    <span>当前实际：{actualW.toFixed(1)}% ({fmtCNY(a.market_value, 0)})</span>
+                    <span>
+                      {includeDrip && dripAmt > 0 ? (
+                        <>
+                          有效占比：<strong className="text-sky-600 dark:text-sky-300">{actualW.toFixed(1)}%</strong>{" "}
+                          (实盘 {fmtCNY(a.market_value, 0)} + 待滴灌 {fmtCNY(dripAmt, 0)})
+                        </>
+                      ) : (
+                        <>当前实际：{actualW.toFixed(1)}% ({fmtCNY(a.market_value, 0)})</>
+                      )}
+                    </span>
                     <span
                       className={
                         Math.abs(dev) >= 5
@@ -599,6 +678,14 @@ export default function RebalancePage() {
                                 {act.code}
                               </span>
                             )}
+                            {plan?.include_drip_budget && (act.pending_drip_amount ?? 0) > 0 && (
+                              <span
+                                className="px-1.5 py-0.2 rounded text-[10px] font-semibold bg-sky-50 dark:bg-sky-500/15 text-sky-600 dark:text-sky-300 tabular-nums"
+                                title="已计入当前标的的满额暂停计划剩余金额或手动预留预算"
+                              >
+                                含待滴灌 {fmtCNY(act.pending_drip_amount, 0)}
+                              </span>
+                            )}
                           </div>
                           {!isGroup && (
                             <div className="text-[11px] text-slate-400 font-mono">{act.code}</div>
@@ -650,6 +737,27 @@ export default function RebalancePage() {
                               {fmtCNY(act.estimated_fee)}
                             </div>
                           )}
+                          {act.action === "buy" && act.trade_amount > 0 && act.estimated_drip_days && (
+                            <div className="text-[10px] text-amber-600 dark:text-amber-400 mt-0.5">
+                              预计需分 {act.estimated_drip_days} 个交易日滴灌
+                            </div>
+                          )}
+                          {act.action === "buy" && act.trade_amount > 0 && act.asset_id > 0 && (
+                            <button
+                              type="button"
+                              disabled={addingDripId === act.asset_id}
+                              onClick={() => handleAddDripBudget(act.asset_id, act.trade_amount)}
+                              className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-sky-50 hover:bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 dark:text-sky-300 border border-sky-200/80 dark:border-sky-500/30 cursor-pointer disabled:opacity-50"
+                              title={
+                                isGroup && act.recommended_member_name
+                                  ? `将本次建议买入金额计入「${act.recommended_member_name}」的待滴灌预算（不立即生成流水，待后续分批买入时自动抵扣）`
+                                  : "将本次建议买入金额计入该产品的待滴灌预算（不立即生成流水，待后续分批买入时自动抵扣）"
+                              }
+                            >
+                              <Droplets className="w-2.5 h-2.5" />
+                              {addingDripId === act.asset_id ? "记入中..." : "+ 计入待滴灌"}
+                            </button>
+                          )}
                         </td>
                         <td className="py-3 pl-2 text-right font-semibold tabular-nums text-indigo-600 dark:text-indigo-400">
                           {act.post_weight.toFixed(1)}%
@@ -664,7 +772,19 @@ export default function RebalancePage() {
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
             <div className="text-xs text-slate-500 tabular-nums">
-              调后总市值 <strong>{fmtCNY(plan?.post_total_value)}</strong> · 预计总手续费{" "}
+              {plan?.include_drip_budget && (plan?.total_pending_drip ?? 0) > 0 ? (
+                <>
+                  调后有效总资产 <strong>{fmtCNY(plan?.post_total_value)}</strong>
+                  <span className="text-[11px] text-sky-600 dark:text-sky-400 ml-1">
+                    (含待滴灌 {fmtCNY(plan?.total_pending_drip, 0)})
+                  </span>
+                </>
+              ) : (
+                <>
+                  调后总市值 <strong>{fmtCNY(plan?.post_total_value)}</strong>
+                </>
+              )}{" "}
+              · 预计总手续费{" "}
               <strong className="text-amber-600 dark:text-amber-400">{fmtCNY(plan?.estimated_total_fee)}</strong>
             </div>
             <button

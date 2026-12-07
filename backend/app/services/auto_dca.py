@@ -312,6 +312,9 @@ def execute_auto_dca(
         )
         asset.last_auto_dca_date = today
         asset.is_holding = True
+        # 若该产品设置了手动预留待买预算，每次自动定投扣款后自动抵扣
+        if (asset.reserved_budget or 0.0) > 0:
+            asset.reserved_budget = round(max(0.0, float(asset.reserved_budget) - float(due_amount)), 2)
 
         # 检查本次记账后是否正好圆满达成暂停条件
         new_invested = round(progress["dca_total_invested"] + due_amount, 2)

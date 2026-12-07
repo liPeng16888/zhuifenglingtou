@@ -55,6 +55,7 @@ class AssetCreate(BaseModel):
     dca_strategy: str = Field("normal", pattern="^(normal|smart_ma|target_profit)$")
     dca_stop_mode: str = Field("none", pattern="^(none|amount|periods)$")
     dca_stop_value: float | None = Field(None, ge=0.0)
+    reserved_budget: float = Field(0.0, ge=0.0)
     trade_commission_rate: float | None = None
     spread_rate: float | None = None
     notes: str | None = None
@@ -77,6 +78,7 @@ class AssetUpdate(BaseModel):
     dca_strategy: str | None = Field(None, pattern="^(normal|smart_ma|target_profit)$")
     dca_stop_mode: str | None = Field(None, pattern="^(none|amount|periods)$")
     dca_stop_value: float | None = Field(None, ge=0.0)
+    reserved_budget: float | None = Field(None, ge=0.0)
     trade_commission_rate: float | None = None
     spread_rate: float | None = None
     purchase_fee_discount: float | None = None
@@ -107,6 +109,7 @@ class AssetOut(BaseModel):
     dca_strategy: str = "normal"
     dca_stop_mode: str = "none"
     dca_stop_value: float | None = None
+    reserved_budget: float = 0.0
 
     current_price: float
     price_cny: float
@@ -178,6 +181,13 @@ class AssetOut(BaseModel):
     dca_is_completed: bool = False
     dca_next_run: dict[str, Any] | None = None
 
+    # 待滴灌资金 & 有效仓位视角（防 QDII 限购滴灌期仓位失真）
+    drip_remaining_amount: float = 0.0
+    pending_drip_total: float = 0.0
+    effective_market_value: float = 0.0
+    effective_weight: float = 0.0
+    effective_deviation: float = 0.0
+
     model_config = {"from_attributes": True}
 
 
@@ -234,6 +244,7 @@ class RebalanceRuleCreate(BaseModel):
     threshold_min: float | None = None
     threshold_max: float | None = None
     compare_mode: str = "gte"
+    include_drip_budget: bool = True
     price_unit: str | None = "cny"
     custom_note: str | None = None
     schedule_desc: str | None = None
@@ -254,6 +265,7 @@ class RebalanceRuleUpdate(BaseModel):
     threshold_min: float | None = None
     threshold_max: float | None = None
     compare_mode: str | None = None
+    include_drip_budget: bool | None = None
     price_unit: str | None = None
     custom_note: str | None = None
     schedule_desc: str | None = None
@@ -275,6 +287,7 @@ class RebalanceRuleOut(BaseModel):
     threshold_min: float | None = None
     threshold_max: float | None = None
     compare_mode: str
+    include_drip_budget: bool = True
     price_unit: str | None = None
     custom_note: str | None = None
     schedule_desc: str | None = None
@@ -334,6 +347,12 @@ class RebalanceCalcRequest(BaseModel):
     cash_amount: float = 5000.0
     min_trade_amount: float = 100.0
     use_groups: bool = True  # 是否自动将已建投资组合内的同品种产品仓位合并计算
+    include_drip_budget: bool = True  # 是否计入待滴灌预算（满额暂停剩余 + 手动预留预算），防 QDII 限购失真
+
+
+class AddDripBudgetRequest(BaseModel):
+    amount: float = Field(..., gt=0)
+    mode: str = Field("auto", pattern="^(auto|stop_amount|reserved)$")
 
 
 class BacktestAssetItem(BaseModel):

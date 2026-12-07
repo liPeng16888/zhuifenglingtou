@@ -292,6 +292,11 @@ export default function AssetsPage() {
                     <div>
                       <div className="text-[10px] text-slate-400">合计市值</div>
                       <div className="font-bold text-slate-900 dark:text-white mt-0.5">{fmtCNY(g.market_value, 0)}</div>
+                      {(g.pending_drip_total ?? 0) > 0 && (
+                        <div className="text-[10px] text-sky-600 dark:text-sky-400 mt-0.5">
+                          +待滴灌 {fmtCNY(g.pending_drip_total, 0)}
+                        </div>
+                      )}
                     </div>
                     <div>
                       <div className="text-[10px] text-slate-400">合计持仓收益</div>
@@ -304,6 +309,11 @@ export default function AssetsPage() {
                       <div className="font-bold mt-0.5 text-slate-800 dark:text-slate-100">
                         {g.actual_weight.toFixed(1)}% <span className="text-slate-400 font-normal">/ {g.target_weight.toFixed(0)}%</span>
                       </div>
+                      {(g.pending_drip_total ?? 0) > 0 && (
+                        <div className="text-[10px] text-sky-600 dark:text-sky-400 mt-0.5">
+                          有效 {(g.effective_weight ?? g.actual_weight).toFixed(1)}%
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -374,6 +384,11 @@ export default function AssetsPage() {
                       {(a.pending_amount ?? 0) > 0 && (
                         <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300 tabular-nums">
                           在途 {fmtCNY(a.pending_amount, 0)}
+                        </span>
+                      )}
+                      {(a.pending_drip_total ?? 0) > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300 tabular-nums">
+                          待滴灌 {fmtCNY(a.pending_drip_total, 0)}
                         </span>
                       )}
                       {(a.dca_total_periods ?? 0) > 0 && (
@@ -537,7 +552,13 @@ export default function AssetsPage() {
                     )}
                   </div>
                   <div className="text-slate-400">
-                    占比 <strong className="text-slate-700 dark:text-slate-200">{a.actual_weight.toFixed(1)}%</strong> / {a.target_weight.toFixed(0)}%
+                    占比 <strong className="text-slate-700 dark:text-slate-200">{a.actual_weight.toFixed(1)}%</strong>
+                    {(a.pending_drip_total ?? 0) > 0 && (
+                      <span className="text-sky-600 dark:text-sky-400 ml-1">
+                        (有效 {(a.effective_weight ?? a.actual_weight).toFixed(1)}%)
+                      </span>
+                    )}{" "}
+                    / {a.target_weight.toFixed(0)}%
                   </div>
                 </div>
               </motion.div>

@@ -125,6 +125,11 @@ export const api = {
     req<Asset>(`/api/assets/${id}`, { method: "PATCH", body: JSON.stringify(payload) }),
   deleteAsset: (id: number) => req<{ deleted: boolean }>(`/api/assets/${id}`, { method: "DELETE" }),
   syncAsset: (id: number) => req<Asset>(`/api/assets/${id}/sync`, { method: "POST" }),
+  addDripBudget: (id: number, amount: number, mode: "auto" | "stop_amount" | "reserved" = "auto") =>
+    req<Asset>(`/api/assets/${id}/add-drip-budget`, {
+      method: "POST",
+      body: JSON.stringify({ amount, mode }),
+    }),
   getAssetHistory: (id: number, range = "180d", interval = "1d") =>
     req<{
       asset_id: number;
@@ -198,6 +203,7 @@ export const api = {
     cash_amount: number;
     min_trade_amount?: number;
     use_groups?: boolean;
+    include_drip_budget?: boolean;
   }) =>
     req<RebalancePlan>("/api/rebalance/calculate", { method: "POST", body: JSON.stringify(payload) }),
   executeRebalance: (payload: { items: unknown[]; note?: string }) =>
