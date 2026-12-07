@@ -5,6 +5,19 @@ export interface RedeemFeeTier {
   rate: string;
 }
 
+export interface DcaScheduleItem {
+  frequency: "daily" | "weekly" | "biweekly" | "monthly";
+  day?: number | null;
+  amount: number;
+}
+
+export interface DcaNextRun {
+  date: string;
+  short_date: string;
+  weekday: string;
+  amount: number;
+}
+
 export interface Asset {
   id: number;
   code: string;
@@ -21,6 +34,13 @@ export interface Asset {
   dca_day_of_week?: number | null;
   dca_day_of_month?: number | null;
   last_auto_dca_date?: string | null;
+  dca_schedules?: DcaScheduleItem[] | null;
+  dca_start_date?: string | null;
+  dca_initial_periods?: number;
+  dca_initial_invested?: number;
+  dca_strategy?: "normal" | "smart_ma" | "target_profit";
+  dca_stop_mode?: "none" | "amount" | "periods";
+  dca_stop_value?: number | null;
 
   current_price: number;
   price_cny: number;
@@ -79,6 +99,12 @@ export interface Asset {
   daily_pnl: number;
   actual_weight: number;
   weight_deviation: number;
+  dca_total_periods?: number;
+  dca_total_invested?: number;
+  dca_remaining_amount?: number | null;
+  dca_remaining_periods?: number | null;
+  dca_is_completed?: boolean;
+  dca_next_run?: DcaNextRun | null;
 }
 
 export interface AllocationBucket {
@@ -212,11 +238,26 @@ export interface TransactionItem {
   note?: string | null;
 }
 
-export interface RebalanceAction {
+export interface RebalanceActionMember {
   asset_id: number;
   code: string;
   name: string;
-  asset_type: AssetType;
+  market_value: number;
+  actual_weight: number;
+  daily_limit_amount?: number | null;
+  purchase_status?: string | null;
+}
+
+export interface RebalanceAction {
+  item_type?: "asset" | "group";
+  group_id?: number | null;
+  color?: string | null;
+  asset_id: number;
+  code: string;
+  name: string;
+  asset_type: AssetType | "group";
+  recommended_member_name?: string | null;
+  members?: RebalanceActionMember[];
   current_value: number;
   current_weight: number;
   target_weight: number;
@@ -233,6 +274,8 @@ export interface RebalanceAction {
 
 export interface RebalancePlan {
   mode: "cashflow" | "full";
+  use_groups?: boolean;
+  group_count?: number;
   current_total_value: number;
   post_total_value: number;
   target_weight_sum: number;
@@ -253,6 +296,14 @@ export type MonitorRuleType =
   | "valuation_pe"
   | "periodic";
 
+export interface RuleTargetLabel {
+  type: "group" | "asset";
+  id: number;
+  name: string;
+  code?: string | null;
+  color?: string | null;
+}
+
 export interface RebalanceRule {
   id: number;
   name: string;
@@ -260,6 +311,9 @@ export interface RebalanceRule {
   asset_id?: number | null;
   asset_name?: string | null;
   asset_code?: string | null;
+  target_asset_ids?: number[];
+  target_group_ids?: number[];
+  target_labels?: RuleTargetLabel[];
   threshold_value: number;
   threshold_min?: number | null;
   threshold_max?: number | null;

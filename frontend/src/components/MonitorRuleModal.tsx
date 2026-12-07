@@ -1,19 +1,44 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { BellPlus, X, Check } from "lucide-react";
+import { BellPlus, X, Check, FolderKanban, Search, Globe } from "lucide-react";
 import { api } from "@/lib/api";
-import type { Asset, MonitorRuleType, RebalanceRule } from "@/lib/types";
+import type { Asset, AssetGroup, MonitorRuleType, RebalanceRule } from "@/lib/types";
 import { useAppTheme } from "./ThemeProvider";
+
+export const MONITOR_RULE_ORDER: MonitorRuleType[] = [
+  "weight_deviation",
+  "pnl_pct",
+  "price_target",
+  "etf_premium",
+  "daily_change",
+  "price_drop",
+  "fund_limit",
+  "fee_change",
+  "valuation_pe",
+  "periodic",
+];
 
 export const MONITOR_RULE_META: Record<
   MonitorRuleType,
   { label: string; short: string; color: string; desc: string }
 > = {
+  weight_deviation: {
+    label: "仓位偏离监控",
+    short: "仓位偏离",
+    color: "bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300",
+    desc: "实际仓位（支持按合并品种汇总）偏离目标权重超过阈值时提醒调仓",
+  },
+  pnl_pct: {
+    label: "持仓收益率监控",
+    short: "持仓收益率",
+    color: "bg-violet-50 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300",
+    desc: "持仓累计浮盈达到止盈线或浮亏达到补仓线时提醒",
+  },
   price_target: {
     label: "目标价格监控",
-    short: "价格监控",
+    short: "目标价格",
     color: "bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300",
     desc: "现价涨破、跌破目标价或超出区间时提醒",
   },
@@ -25,7 +50,7 @@ export const MONITOR_RULE_META: Record<
   },
   daily_change: {
     label: "单日涨跌幅监控",
-    short: "日涨跌幅",
+    short: "单日涨跌幅",
     color: "bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300",
     desc: "单日上涨、下跌或剧烈波动达到设定百分点时提醒",
   },
@@ -34,18 +59,6 @@ export const MONITOR_RULE_META: Record<
     short: "急跌加仓",
     color: "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300",
     desc: "单日跌幅超过阈值时提示定投加仓机会",
-  },
-  pnl_pct: {
-    label: "持仓收益率监控",
-    short: "收益率",
-    color: "bg-violet-50 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300",
-    desc: "持仓累计浮盈达到止盈线或浮亏达到补仓线时提醒",
-  },
-  weight_deviation: {
-    label: "仓位偏离监控",
-    short: "仓位偏离",
-    color: "bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300",
-    desc: "实际仓位偏离目标权重超过阈值时提醒调仓",
   },
   fund_limit: {
     label: "场外基金限购监控",
@@ -116,44 +129,97 @@ export function describeRuleCondition(r: RebalanceRule): string {
 
 interface MonitorRuleFormProps {
   assets: Asset[];
+  groups?: AssetGroup[];
   defaultAsset?: Asset | null;
+  defaultRuleType?: MonitorRuleType;
+  editingRule?: RebalanceRule | null;
   onCreated: () => void;
   compact?: boolean;
 }
 
-export function MonitorRuleForm({ assets, defaultAsset, onCreated, compact = false }: MonitorRuleFormProps) {
+export function MonitorRuleForm({
+  assets,
+  groups = [],
+  defaultAsset,
+  defaultRuleType,
+  editingRule,
+  onCreated,
+  compact = false,
+}: MonitorRuleFormProps) {
   const { toast } = useAppTheme();
-  const [ruleType, setRuleType] = useState<MonitorRuleType>("price_target");
-  const [assetId, setAssetId] = useState<string>(defaultAsset ? String(defaultAsset.id) : "");
-  const [compareMode, setCompareMode] = useState<string>("lte");
-  const [thresholdVal, setThresholdVal] = useState<string>("");
+  const [ruleType, setRuleType] = useState<MonitorRuleType>(
+    editingRule?.rule_type || defaultRuleType || "weight_deviation"
+  );
+  // 监控范围：all = 全部标的 | custom = 指定单/多产品或合并品种
+  const [scopeMode, setScopeMode] = useState<"all" | "custom">(
+    defaultAsset ? "custom" : "custom"
+  );
+  const [selectedAssetIds, setSelectedAssetIds] = useState<number[]>(
+    defaultAsset ? [defaultAsset.id] : []
+  );
+  const [selectedGroupIds, setSelectedGroupIds] = useState<number[]>([]);
+  const [targetSearch, setTargetSearch] = useState("");
+  const [compareMode, setCompareMode] = useState<string>("abs_deviation");
+  const [thresholdVal, setThresholdVal] = useState<string>("5");
   const [thresholdMin, setThresholdMin] = useState<string>("");
   const [thresholdMax, setThresholdMax] = useState<string>("");
   const [priceUnit, setPriceUnit] = useState<string>("cny");
-  const [cooldownHours, setCooldownHours] = useState<string>("12");
+  const [cooldownHours, setCooldownHours] = useState<string>("24");
   const [name, setName] = useState<string>("");
   const [customNote, setCustomNote] = useState<string>("");
   const [submitting, setSubmitting] = useState(false);
 
-  const selectedAsset = assets.find((a) => String(a.id) === assetId) || defaultAsset || null;
-
+  // 初始化表单（支持编辑已有规则、按预设类型新建、或从单个产品抽屉新建）
   useEffect(() => {
-    if (defaultAsset) {
-      setAssetId(String(defaultAsset.id));
-      if (defaultAsset.asset_type === "crypto") setPriceUnit("raw");
-      else setPriceUnit("cny");
-      const basePrice = defaultAsset.asset_type === "crypto" ? defaultAsset.current_price : defaultAsset.price_cny;
-      if (basePrice > 0) setThresholdVal((basePrice * 0.95).toFixed(basePrice < 20 ? 4 : 2));
+    if (editingRule) {
+      setRuleType(editingRule.rule_type);
+      const aIds =
+        editingRule.target_asset_ids && editingRule.target_asset_ids.length > 0
+          ? editingRule.target_asset_ids
+          : editingRule.asset_id
+          ? [editingRule.asset_id]
+          : [];
+      const gIds = editingRule.target_group_ids || [];
+      setSelectedAssetIds(aIds);
+      setSelectedGroupIds(gIds);
+      setScopeMode(aIds.length > 0 || gIds.length > 0 ? "custom" : "all");
+      setCompareMode(editingRule.compare_mode || "gte");
+      setThresholdVal(String(editingRule.threshold_value ?? ""));
+      setThresholdMin(editingRule.threshold_min != null ? String(editingRule.threshold_min) : "");
+      setThresholdMax(editingRule.threshold_max != null ? String(editingRule.threshold_max) : "");
+      setPriceUnit(editingRule.price_unit || "cny");
+      setCooldownHours(String(editingRule.cooldown_hours ?? 24));
+      setName(editingRule.name || "");
+      setCustomNote(editingRule.custom_note || "");
+      return;
     }
-  }, [defaultAsset]);
 
-  // 切换规则类型时智能重置默认条件与占位阈值
-  const handleRuleTypeChange = (nextType: MonitorRuleType) => {
-    setRuleType(nextType);
+    const initType = defaultRuleType || (defaultAsset ? "price_target" : "weight_deviation");
+    setRuleType(initType);
+    applyDefaultsForRuleType(initType, defaultAsset || null);
+    if (defaultAsset) {
+      setScopeMode("custom");
+      setSelectedAssetIds([defaultAsset.id]);
+      setSelectedGroupIds([]);
+    } else {
+      setScopeMode(initType === "price_target" ? "custom" : "custom");
+      setSelectedAssetIds([]);
+      setSelectedGroupIds([]);
+    }
+    setName("");
+    setCustomNote("");
+    setTargetSearch("");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editingRule, defaultRuleType, defaultAsset?.id]);
+
+  const applyDefaultsForRuleType = (nextType: MonitorRuleType, focusAsset: Asset | null) => {
     if (nextType === "price_target") {
       setCompareMode("lte");
-      if (selectedAsset) {
-        const p = selectedAsset.asset_type === "crypto" && priceUnit === "raw" ? selectedAsset.current_price : selectedAsset.price_cny;
+      setScopeMode("custom");
+      if (focusAsset) {
+        const nextUnit = focusAsset.asset_type === "crypto" ? "raw" : "cny";
+        setPriceUnit(nextUnit);
+        const p = nextUnit === "raw" ? focusAsset.current_price : focusAsset.price_cny;
         setThresholdVal(p > 0 ? (p * 0.95).toFixed(p < 20 ? 4 : 2) : "");
       } else {
         setThresholdVal("");
@@ -168,6 +234,9 @@ export function MonitorRuleForm({ assets, defaultAsset, onCreated, compact = fal
       setThresholdVal("3.0");
       setThresholdMin("-3.0");
       setThresholdMax("4.0");
+    } else if (nextType === "price_drop") {
+      setCompareMode("lte");
+      setThresholdVal("3.0");
     } else if (nextType === "pnl_pct") {
       setCompareMode("gte");
       setThresholdVal("20");
@@ -187,26 +256,58 @@ export function MonitorRuleForm({ assets, defaultAsset, onCreated, compact = fal
       setThresholdVal("20");
       setThresholdMin("15");
       setThresholdMax("35");
+    } else if (nextType === "periodic") {
+      setCompareMode("gte");
+      setThresholdVal("0");
     }
   };
 
-  const handleAssetChange = (val: string) => {
-    setAssetId(val);
-    const found = assets.find((a) => String(a.id) === val);
-    if (found) {
-      const nextUnit = found.asset_type === "crypto" ? "raw" : "cny";
-      setPriceUnit(nextUnit);
-      if (ruleType === "price_target") {
-        const p = nextUnit === "raw" ? found.current_price : found.price_cny;
-        if (p > 0) setThresholdVal((p * 0.95).toFixed(p < 20 ? 4 : 2));
-      }
+  const singleSelectedAsset = useMemo(() => {
+    if (selectedAssetIds.length === 1 && selectedGroupIds.length === 0) {
+      return assets.find((a) => a.id === selectedAssetIds[0]) || null;
     }
+    return null;
+  }, [assets, selectedAssetIds, selectedGroupIds]);
+
+  const handleRuleTypeChange = (nextType: MonitorRuleType) => {
+    setRuleType(nextType);
+    applyDefaultsForRuleType(nextType, singleSelectedAsset || defaultAsset || null);
   };
+
+  const toggleAssetId = (id: number) => {
+    setScopeMode("custom");
+    setSelectedAssetIds((prev) => {
+      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+      if (next.length === 1 && ruleType === "price_target") {
+        const found = assets.find((a) => a.id === next[0]);
+        if (found) {
+          const nextUnit = found.asset_type === "crypto" ? "raw" : "cny";
+          setPriceUnit(nextUnit);
+          const p = nextUnit === "raw" ? found.current_price : found.price_cny;
+          if (p > 0 && !thresholdVal) setThresholdVal((p * 0.95).toFixed(p < 20 ? 4 : 2));
+        }
+      }
+      return next;
+    });
+  };
+
+  const toggleGroupId = (id: number) => {
+    setScopeMode("custom");
+    setSelectedGroupIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const filteredAssets = useMemo(() => {
+    const kw = targetSearch.trim().toLowerCase();
+    if (!kw) return assets;
+    return assets.filter((a) => a.name.toLowerCase().includes(kw) || a.code.toLowerCase().includes(kw));
+  }, [assets, targetSearch]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (ruleType === "price_target" && !assetId) {
-      toast("目标价格监控请选择具体监控产品", "error");
+    const useCustom = scopeMode === "custom" && (selectedAssetIds.length > 0 || selectedGroupIds.length > 0);
+
+    if (ruleType === "price_target" && selectedAssetIds.length === 0 && selectedGroupIds.length === 0) {
+      toast("目标价格监控请至少勾选 1 个产品", "error");
       return;
     }
     if (compareMode === "outside" && thresholdMin === "" && thresholdMax === "") {
@@ -218,51 +319,70 @@ export function MonitorRuleForm({ assets, defaultAsset, onCreated, compact = fal
       return;
     }
 
-    const autoName =
-      name.trim() ||
-      `${selectedAsset ? selectedAsset.name : "全组合"} · ${MONITOR_RULE_META[ruleType].short}`;
+    const pickedNames: string[] = [
+      ...groups.filter((g) => selectedGroupIds.includes(g.id)).map((g) => g.name),
+      ...assets.filter((a) => selectedAssetIds.includes(a.id)).map((a) => a.name),
+    ];
+    const scopeLabel = !useCustom
+      ? "全部标的"
+      : pickedNames.length <= 2
+      ? pickedNames.join("、")
+      : `${pickedNames[0]} 等${pickedNames.length}项`;
+
+    const autoName = name.trim() || `${scopeLabel} · ${MONITOR_RULE_META[ruleType].short}`;
+
+    const payload = {
+      name: autoName,
+      rule_type: ruleType,
+      asset_id: useCustom && selectedAssetIds.length === 1 && selectedGroupIds.length === 0 ? selectedAssetIds[0] : null,
+      target_asset_ids: useCustom ? selectedAssetIds : [],
+      target_group_ids: useCustom ? selectedGroupIds : [],
+      threshold_value: parseFloat(thresholdVal) || 0,
+      threshold_min: compareMode === "outside" && thresholdMin !== "" ? parseFloat(thresholdMin) : null,
+      threshold_max: compareMode === "outside" && thresholdMax !== "" ? parseFloat(thresholdMax) : null,
+      compare_mode: compareMode,
+      price_unit: ruleType === "price_target" ? priceUnit : "cny",
+      custom_note: customNote.trim() || null,
+      cooldown_hours: parseInt(cooldownHours, 10) || 24,
+      enabled: editingRule ? editingRule.enabled : true,
+    };
 
     setSubmitting(true);
     try {
-      await api.createRule({
-        name: autoName,
-        rule_type: ruleType,
-        asset_id: assetId ? Number(assetId) : null,
-        threshold_value: parseFloat(thresholdVal) || 0,
-        threshold_min: compareMode === "outside" && thresholdMin !== "" ? parseFloat(thresholdMin) : null,
-        threshold_max: compareMode === "outside" && thresholdMax !== "" ? parseFloat(thresholdMax) : null,
-        compare_mode: compareMode,
-        price_unit: ruleType === "price_target" ? priceUnit : "cny",
-        custom_note: customNote.trim() || null,
-        cooldown_hours: parseInt(cooldownHours, 10) || 12,
-        enabled: true,
-      });
-      toast("监控规则已创建并启用，达到条件后将自动通过 Webhook 推送", "success");
+      if (editingRule) {
+        await api.updateRule(editingRule.id, payload);
+        toast("监控规则已更新", "success");
+      } else {
+        await api.createRule(payload);
+        toast("监控规则已创建并启用，达到条件后将自动通过 Webhook 推送", "success");
+      }
       setName("");
       setCustomNote("");
       onCreated();
     } catch (err: unknown) {
-      toast(err instanceof Error ? err.message : "创建监控规则失败", "error");
+      toast(err instanceof Error ? err.message : "保存监控规则失败", "error");
     } finally {
       setSubmitting(false);
     }
   };
 
   const isOutside = compareMode === "outside";
+  const selectedTotal = selectedAssetIds.length + selectedGroupIds.length;
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-3.5 text-xs">
+    <form onSubmit={handleSubmit} className="space-y-4 text-xs">
       {/* 1. 监控类型选择 */}
       <div>
-        <label className="block text-[11px] font-medium text-slate-500 mb-1.5">选择监控维度</label>
-        <div className={`grid ${compact ? "grid-cols-2" : "grid-cols-2 sm:grid-cols-4"} gap-1.5`}>
+        <label className="block text-[11px] font-medium text-slate-500 mb-1.5">选择规则大类 / 监控维度</label>
+        <div className={`grid ${compact ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-2 sm:grid-cols-4"} gap-1.5`}>
           {(
             [
+              "weight_deviation",
+              "pnl_pct",
               "price_target",
               "etf_premium",
               "daily_change",
-              "pnl_pct",
-              "weight_deviation",
+              "price_drop",
               "fund_limit",
               "fee_change",
               "valuation_pe",
@@ -278,46 +398,159 @@ export function MonitorRuleForm({ assets, defaultAsset, onCreated, compact = fal
                   : "border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/50 text-slate-600 dark:text-slate-300 hover:border-indigo-300"
               }`}
             >
-              <div className="truncate">{MONITOR_RULE_META[rt].label}</div>
+              <div className="truncate">{MONITOR_RULE_META[rt].short}</div>
             </button>
           ))}
         </div>
         <p className="text-[11px] text-slate-400 mt-1">{MONITOR_RULE_META[ruleType].desc}</p>
       </div>
 
-      {/* 2. 监控标的 + 触发条件 */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <div>
-          <label className="block text-[11px] font-medium text-slate-500 mb-1">
-            监控产品 {ruleType === "price_target" ? "(必选)" : "(留空则监控全部)"}
+      {/* 2. 监控标的（支持单选/多选产品、合并品种或全局） */}
+      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 p-3 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+            作用对象（可按波动特性为单个或多个产品/合并品种定制规则）
           </label>
-          <select
-            value={assetId}
-            onChange={(e) => handleAssetChange(e.target.value)}
-            required={ruleType === "price_target"}
-            className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 outline-none focus:border-indigo-500"
-          >
-            {ruleType !== "price_target" && <option value="">全部持仓与关注标的</option>}
-            {ruleType === "price_target" && <option value="">-- 请选择具体产品 --</option>}
-            {assets.map((a) => (
-              <option key={a.id} value={String(a.id)}>
-                {a.name} ({a.code})
-              </option>
-            ))}
-          </select>
-          {selectedAsset && (
-            <div className="text-[10px] text-indigo-600 dark:text-indigo-400 mt-1 tabular-nums">
-              当前价：
-              {selectedAsset.asset_type === "crypto"
-                ? `$${selectedAsset.current_price.toLocaleString()} (¥${selectedAsset.price_cny.toLocaleString()})`
-                : `¥${selectedAsset.price_cny.toFixed(selectedAsset.price_cny < 20 ? 4 : 2)}`}
-              {" · "}日涨跌 {selectedAsset.change_pct >= 0 ? "+" : ""}
-              {selectedAsset.change_pct.toFixed(2)}%
-              {selectedAsset.premium_rate != null && ` · 溢价 ${selectedAsset.premium_rate >= 0 ? "+" : ""}${selectedAsset.premium_rate.toFixed(2)}%`}
-            </div>
-          )}
+          <div className="flex items-center gap-1 bg-white dark:bg-slate-950 p-0.5 rounded-xl border border-slate-200/80 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => setScopeMode("custom")}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors ${
+                scopeMode === "custom"
+                  ? "bg-indigo-600 text-white"
+                  : "text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+              }`}
+            >
+              指定产品/组合 ({selectedTotal})
+            </button>
+            {ruleType !== "price_target" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setScopeMode("all");
+                  setSelectedAssetIds([]);
+                  setSelectedGroupIds([]);
+                }}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors ${
+                  scopeMode === "all"
+                    ? "bg-indigo-600 text-white"
+                    : "text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                }`}
+              >
+                <Globe className="w-3 h-3" />
+                全部标的
+              </button>
+            )}
+          </div>
         </div>
 
+        {scopeMode === "all" ? (
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 bg-white/80 dark:bg-slate-950/60 rounded-xl px-3 py-2 border border-slate-100 dark:border-slate-800">
+            {ruleType === "weight_deviation" && groups.length > 0
+              ? "将对所有「合并品种（按组内仓位相加核算）」及未归组的独立产品统一巡检仓位偏离。"
+              : "将对当前库中所有持仓与关注标的生效；若希望按产品波动率设置不同阈值，请切换至「指定产品/组合」勾选对应标的。"}
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {/* 合并品种（投资组合）选择区 */}
+            {groups.length > 0 && ruleType !== "price_target" && (
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1 text-[10px] font-semibold text-slate-400">
+                  <FolderKanban className="w-3 h-3 text-indigo-500" />
+                  <span>合并品种 / 投资组合（按组内总仓位与总收益核算）</span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {groups.map((g) => {
+                    const active = selectedGroupIds.includes(g.id);
+                    return (
+                      <button
+                        type="button"
+                        key={`g-${g.id}`}
+                        onClick={() => toggleGroupId(g.id)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] border transition-all cursor-pointer ${
+                          active
+                            ? "border-indigo-500 bg-indigo-600 text-white font-semibold shadow-xs"
+                            : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-300 hover:border-indigo-300"
+                        }`}
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: active ? "#ffffff" : g.color }}
+                        />
+                        <span>{g.name}</span>
+                        <span className={`text-[10px] ${active ? "text-indigo-100" : "text-slate-400"}`}>
+                          {g.member_count}只 · {g.actual_weight.toFixed(1)}%
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* 单个产品多选区 */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-semibold text-slate-400">
+                  单个产品（可多选，点击即可勾选或取消）
+                </span>
+                {assets.length > 6 && (
+                  <div className="relative w-36">
+                    <Search className="w-3 h-3 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={targetSearch}
+                      onChange={(e) => setTargetSearch(e.target.value)}
+                      placeholder="筛选产品..."
+                      className="w-full pl-6 pr-2 py-0.5 text-[11px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto pr-0.5">
+                {filteredAssets.map((a) => {
+                  const active = selectedAssetIds.includes(a.id);
+                  return (
+                    <button
+                      type="button"
+                      key={`a-${a.id}`}
+                      onClick={() => toggleAssetId(a.id)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] border transition-all cursor-pointer ${
+                        active
+                          ? "border-indigo-500 bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-200 font-semibold"
+                          : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300 hover:border-indigo-300"
+                      }`}
+                    >
+                      {active && <Check className="w-3 h-3 text-indigo-500 shrink-0" />}
+                      <span className="max-w-[150px] truncate">{a.name}</span>
+                      <span className="text-[10px] text-slate-400 font-mono">{a.code}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {selectedTotal === 0 && ruleType !== "price_target" && (
+                <div className="text-[10px] text-amber-600 dark:text-amber-400">
+                  提示：当前未勾选具体标的，直接保存将自动作为「全部标的」规则生效。
+                </div>
+              )}
+              {singleSelectedAsset && (
+                <div className="text-[10px] text-indigo-600 dark:text-indigo-400 tabular-nums">
+                  参考现价：
+                  {singleSelectedAsset.asset_type === "crypto"
+                    ? `$${singleSelectedAsset.current_price.toLocaleString()} (¥${singleSelectedAsset.price_cny.toLocaleString()})`
+                    : `¥${singleSelectedAsset.price_cny.toFixed(singleSelectedAsset.price_cny < 20 ? 4 : 2)}`}
+                  {" · "}实际占比 {singleSelectedAsset.actual_weight.toFixed(1)}%
+                  {" · "}日涨跌 {singleSelectedAsset.change_pct >= 0 ? "+" : ""}
+                  {singleSelectedAsset.change_pct.toFixed(2)}%
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 3. 触发条件方向 + 阈值输入 */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div>
           <label className="block text-[11px] font-medium text-slate-500 mb-1">触发条件方向</label>
           {ruleType === "price_target" && (
@@ -354,6 +587,14 @@ export function MonitorRuleForm({ assets, defaultAsset, onCreated, compact = fal
               <option value="outside">单日涨跌幅超出 [下限%, 上限%] 范围</option>
             </select>
           )}
+          {ruleType === "price_drop" && (
+            <input
+              type="text"
+              disabled
+              value="单日跌幅达到或超过 -X% 时提示急跌加仓"
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 px-3 py-2 text-slate-500"
+            />
+          )}
           {ruleType === "pnl_pct" && (
             <select
               value={compareMode}
@@ -371,8 +612,8 @@ export function MonitorRuleForm({ assets, defaultAsset, onCreated, compact = fal
               onChange={(e) => setCompareMode(e.target.value)}
               className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 outline-none"
             >
-              <option value="abs_deviation">绝对权重偏离 ≥ ±X%</option>
-              <option value="rel_deviation">相对目标权重偏离 ≥ ±X%</option>
+              <option value="abs_deviation">绝对权重偏离 ≥ ±X%（如目标20%，实际超25%或低于15%）</option>
+              <option value="rel_deviation">相对目标权重偏离 ≥ ±X%（如目标20%，相对偏离20%即±4%）</option>
             </select>
           )}
           {ruleType === "valuation_pe" && (
@@ -418,83 +659,96 @@ export function MonitorRuleForm({ assets, defaultAsset, onCreated, compact = fal
             />
           )}
         </div>
+
+        {/* 阈值输入 */}
+        <div>
+          {isOutside ? (
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                  区间下限 {ruleType === "price_target" ? (priceUnit === "raw" ? "(USD)" : "(CNY)") : ruleType === "valuation_pe" ? "(PE)" : "(%)"}
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  placeholder="如 -10"
+                  value={thresholdMin}
+                  onChange={(e) => setThresholdMin(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 tabular-nums outline-none focus:border-indigo-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                  区间上限 {ruleType === "price_target" ? (priceUnit === "raw" ? "(USD)" : "(CNY)") : ruleType === "valuation_pe" ? "(PE)" : "(%)"}
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  placeholder="如 20"
+                  value={thresholdMax}
+                  onChange={(e) => setThresholdMax(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 tabular-nums outline-none focus:border-indigo-500"
+                />
+              </div>
+            </div>
+          ) : compareMode === "changed" ? (
+            <div>
+              <label className="block text-[11px] font-medium text-slate-500 mb-1">变动触发说明</label>
+              <input
+                type="text"
+                disabled
+                value="每日 08:45 / 13:15 同步费率后，有任何变动即推送"
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 px-3 py-2 text-slate-500"
+              />
+            </div>
+          ) : (
+            <div>
+              <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                {ruleType === "price_target"
+                  ? `目标监控价格 (${priceUnit === "raw" ? "USDT" : "CNY"})`
+                  : ruleType === "fund_limit"
+                  ? "单日限购阈值 (CNY)"
+                  : ruleType === "valuation_pe"
+                  ? "PE 阈值"
+                  : "触发阈值 (%)"}
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="number"
+                  step={ruleType === "price_target" ? "0.0001" : "0.1"}
+                  value={thresholdVal}
+                  onChange={(e) => setThresholdVal(e.target.value)}
+                  placeholder="输入数值"
+                  className="flex-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 tabular-nums outline-none focus:border-indigo-500"
+                />
+                {ruleType === "price_target" && singleSelectedAsset?.asset_type === "crypto" && (
+                  <select
+                    value={priceUnit}
+                    onChange={(e) => setPriceUnit(e.target.value)}
+                    className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2.5 py-2 outline-none"
+                  >
+                    <option value="raw">USDT</option>
+                    <option value="cny">CNY</option>
+                  </select>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* 3. 阈值输入区域 */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        {isOutside ? (
-          <>
-            <div>
-              <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                区间下限 {ruleType === "price_target" ? (priceUnit === "raw" ? "(USD)" : "(CNY)") : ruleType === "valuation_pe" ? "(PE)" : "(%)"}
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                placeholder="如 -0.5"
-                value={thresholdMin}
-                onChange={(e) => setThresholdMin(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 tabular-nums outline-none focus:border-indigo-500"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                区间上限 {ruleType === "price_target" ? (priceUnit === "raw" ? "(USD)" : "(CNY)") : ruleType === "valuation_pe" ? "(PE)" : "(%)"}
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                placeholder="如 2.0"
-                value={thresholdMax}
-                onChange={(e) => setThresholdMax(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 tabular-nums outline-none focus:border-indigo-500"
-              />
-            </div>
-          </>
-        ) : compareMode === "changed" ? (
-          <div className="col-span-2">
-            <label className="block text-[11px] font-medium text-slate-500 mb-1">变动触发说明</label>
-            <input
-              type="text"
-              disabled
-              value="每日 08:45 / 13:15 同步费率后，有任何变动即推送"
-              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 px-3 py-2 text-slate-500"
-            />
-          </div>
-        ) : (
-          <div className="col-span-2">
-            <label className="block text-[11px] font-medium text-slate-500 mb-1">
-              {ruleType === "price_target"
-                ? `目标监控价格 (${priceUnit === "raw" ? "USDT" : "CNY"})`
-                : ruleType === "fund_limit"
-                ? "单日限购阈值 (CNY)"
-                : ruleType === "valuation_pe"
-                ? "PE 阈值"
-                : "触发阈值 (%)"}
-            </label>
-            <div className="flex gap-2">
-              <input
-                type="number"
-                step={ruleType === "price_target" ? "0.0001" : "0.1"}
-                value={thresholdVal}
-                onChange={(e) => setThresholdVal(e.target.value)}
-                placeholder="输入数值"
-                className="flex-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 tabular-nums outline-none focus:border-indigo-500"
-              />
-              {ruleType === "price_target" && selectedAsset?.asset_type === "crypto" && (
-                <select
-                  value={priceUnit}
-                  onChange={(e) => setPriceUnit(e.target.value)}
-                  className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2.5 py-2 outline-none"
-                >
-                  <option value="raw">USDT</option>
-                  <option value="cny">CNY</option>
-                </select>
-              )}
-            </div>
-          </div>
-        )}
-
+      {/* 4. 冷却 + 名称 + 备忘 */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div>
+          <label className="block text-[11px] font-medium text-slate-500 mb-1">规则名称 (可选)</label>
+          <input
+            type="text"
+            placeholder="留空自动命名"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 outline-none focus:border-indigo-500"
+          />
+        </div>
         <div>
           <label className="block text-[11px] font-medium text-slate-500 mb-1">冷却防刷屏 (小时)</label>
           <input
@@ -506,31 +760,16 @@ export function MonitorRuleForm({ assets, defaultAsset, onCreated, compact = fal
             className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 tabular-nums outline-none focus:border-indigo-500"
           />
         </div>
-
         <div>
-          <label className="block text-[11px] font-medium text-slate-500 mb-1">规则名称 (可选)</label>
+          <label className="block text-[11px] font-medium text-slate-500 mb-1">操作备忘 (可选)</label>
           <input
             type="text"
-            placeholder="留空自动命名"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
+            placeholder="如：超配减半/补仓加倍"
+            value={customNote}
+            onChange={(e) => setCustomNote(e.target.value)}
             className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 outline-none focus:border-indigo-500"
           />
         </div>
-      </div>
-
-      {/* 4. 自定义 Webhook 提醒备注 */}
-      <div>
-        <label className="block text-[11px] font-medium text-slate-500 mb-1">
-          触发后附带的操作备忘（可选，将直接展示在 Webhook 推送卡片中）
-        </label>
-        <input
-          type="text"
-          placeholder="例如：跌破 4.0 元立即追加定投 3000 元 / 溢价超 3% 暂停场内买入"
-          value={customNote}
-          onChange={(e) => setCustomNote(e.target.value)}
-          className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 outline-none focus:border-indigo-500"
-        />
       </div>
 
       <button
@@ -539,7 +778,7 @@ export function MonitorRuleForm({ assets, defaultAsset, onCreated, compact = fal
         className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm shadow-indigo-500/20 cursor-pointer disabled:opacity-50"
       >
         <Check className="w-4 h-4" />
-        {submitting ? "保存中..." : "创建并启用 Webhook 监控规则"}
+        {submitting ? "保存中..." : editingRule ? "保存规则修改" : "创建并启用 Webhook 监控规则"}
       </button>
     </form>
   );
@@ -549,7 +788,10 @@ interface MonitorRuleModalProps {
   open: boolean;
   onClose: () => void;
   assets: Asset[];
+  groups?: AssetGroup[];
   defaultAsset?: Asset | null;
+  defaultRuleType?: MonitorRuleType;
+  editingRule?: RebalanceRule | null;
   onCreated: () => void;
 }
 
@@ -557,7 +799,10 @@ export function MonitorRuleModal({
   open,
   onClose,
   assets,
+  groups = [],
   defaultAsset,
+  defaultRuleType,
+  editingRule,
   onCreated,
 }: MonitorRuleModalProps) {
   return (
@@ -576,7 +821,7 @@ export function MonitorRuleModal({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 12 }}
             transition={{ type: "spring", stiffness: 420, damping: 32 }}
-            className="relative w-full max-w-xl rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-2xl p-6 max-h-[90vh] overflow-y-auto"
+            className="relative w-full max-w-2xl rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-2xl p-6 max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-2">
@@ -585,10 +830,10 @@ export function MonitorRuleModal({
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                    设置产品监控与 Webhook 提醒
+                    {editingRule ? "编辑调仓与监控规则" : "新建调仓与监控规则"}
                   </h3>
                   <p className="text-[11px] text-slate-500">
-                    达到目标价、溢价率范围或涨跌幅条件时自动推送提醒
+                    支持按单个产品、多个产品或合并品种分别定制差异化阈值
                   </p>
                 </div>
               </div>
@@ -602,7 +847,10 @@ export function MonitorRuleModal({
 
             <MonitorRuleForm
               assets={assets}
+              groups={groups}
               defaultAsset={defaultAsset}
+              defaultRuleType={defaultRuleType}
+              editingRule={editingRule}
               compact
               onCreated={() => {
                 onCreated();

@@ -36,11 +36,19 @@ class Asset(Base):
     # 投资规划字段
     target_weight: Mapped[float] = mapped_column(Float, default=0.0)  # 0 ~ 100 (%)
     dca_amount: Mapped[float] = mapped_column(Float, default=0.0)     # 每期定投金额 (CNY)
-    dca_frequency: Mapped[str] = mapped_column(String(20), default="monthly")  # daily|weekly|biweekly|monthly|none
+    dca_frequency: Mapped[str] = mapped_column(String(20), default="monthly")  # daily|weekly|biweekly|monthly|custom|none
     auto_dca_enabled: Mapped[bool] = mapped_column(Boolean, default=False)     # 是否开启到期自动记账
     dca_day_of_week: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 0=周一 .. 6=周日
     dca_day_of_month: Mapped[int | None] = mapped_column(Integer, nullable=True) # 1..28
     last_auto_dca_date: Mapped[date | None] = mapped_column(Date, nullable=True) # 上次自动记账日期(幂等防重)
+    # 天天基金风格定投计划扩展：金额+日期多条组合、已有期数/已投金额、策略与满额/满期暂停
+    dca_schedules: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
+    dca_start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    dca_initial_periods: Mapped[int] = mapped_column(Integer, default=0)
+    dca_initial_invested: Mapped[float] = mapped_column(Float, default=0.0)
+    dca_strategy: Mapped[str] = mapped_column(String(24), default="normal")    # normal|smart_ma|target_profit
+    dca_stop_mode: Mapped[str] = mapped_column(String(20), default="none")     # none|amount|periods
+    dca_stop_value: Mapped[float | None] = mapped_column(Float, nullable=True)
 
     # 实时行情字段
     current_price: Mapped[float] = mapped_column(Float, default=0.0)  # 原币种现价/最新净值
@@ -151,6 +159,9 @@ class RebalanceRule(Base):
     asset_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("assets.id", ondelete="SET NULL"), nullable=True
     )
+    # 支持多产品与合并品种(投资组合)精准绑定（均为空且 asset_id 为空时代表全局监控）
+    target_asset_ids: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    target_group_ids: Mapped[list | None] = mapped_column(JSON, nullable=True)
     threshold_value: Mapped[float] = mapped_column(Float, default=5.0)
     threshold_min: Mapped[float | None] = mapped_column(Float, nullable=True)  # 区间下限
     threshold_max: Mapped[float | None] = mapped_column(Float, nullable=True)  # 区间上限

@@ -17,14 +17,11 @@ import {
   AlertCircle,
 } from "lucide-react";
 import { api } from "@/lib/api";
-import type { AlertLog, Asset, HistoryCacheStats, RebalanceRule, WebhookChannel } from "@/lib/types";
+import type { AlertLog, Asset, AssetGroup, HistoryCacheStats, RebalanceRule, WebhookChannel } from "@/lib/types";
 import { fmtDateTime } from "@/lib/format";
 import { useAppTheme } from "@/components/ThemeProvider";
-import {
-  MonitorRuleForm,
-  MONITOR_RULE_META,
-  describeRuleCondition,
-} from "@/components/MonitorRuleModal";
+import { MonitorRuleForm, MonitorRuleModal } from "@/components/MonitorRuleModal";
+import { GroupedRuleList } from "@/components/GroupedRuleList";
 
 const CHANNEL_LABELS: Record<string, string> = {
   feishu: "飞书群机器人",
@@ -39,6 +36,8 @@ export default function AlertsPage() {
   const [alerts, setAlerts] = useState<AlertLog[]>([]);
   const [rules, setRules] = useState<RebalanceRule[]>([]);
   const [assets, setAssets] = useState<Asset[]>([]);
+  const [groups, setGroups] = useState<AssetGroup[]>([]);
+  const [editingRule, setEditingRule] = useState<RebalanceRule | null>(null);
   const [webhooks, setWebhooks] = useState<WebhookChannel[]>([]);
   const [jobs, setJobs] = useState<{ id: string; name: string; next_run_time: string | null }[]>([]);
   const [syncLogs, setSyncLogs] = useState<
@@ -58,10 +57,11 @@ export default function AlertsPage() {
 
   const loadAll = useCallback(async () => {
     try {
-      const [al, rl, asList, wh, st, cs] = await Promise.all([
+      const [al, rl, asList, grpList, wh, st, cs] = await Promise.all([
         api.listAlerts(),
         api.listRules(),
         api.listAssets("all", "all"),
+        api.listGroups(),
         api.listWebhooks(),
         api.getSyncStatus(),
         api.getHistoryCacheStats(),
@@ -69,6 +69,7 @@ export default function AlertsPage() {
       setAlerts(al);
       setRules(rl);
       setAssets(asList);
+      setGroups(grpList);
       setWebhooks(wh);
       setJobs(st.jobs || []);
       setSyncLogs(st.logs || []);
@@ -314,101 +315,40 @@ export default function AlertsPage() {
                   支持目标价格、溢价率区间、单日涨跌幅、持仓收益率、A 股 PE 估值、限购与仓位偏离
                 </p>
               </div>
-              <MonitorRuleForm assets={assets} onCreated={loadAll} />
+              <MonitorRuleForm assets={assets} groups={groups} onCreated={loadAll} />
             </div>
 
-            {/* 右侧：已配置的监控规则列表 */}
+            {/* 右侧：按规则大类分组展示（仅显示已创建规则的分类） */}
             <div className="xl:col-span-6 glass-card rounded-3xl p-5 space-y-3.5">
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-bold text-slate-900 dark:text-white">
                   已配置监控规则（{rules.length} 条）
                 </h2>
-                <span className="text-[11px] text-slate-400">每轮行情更新自动检测</span>
+                <span className="text-[11px] text-slate-400">按规则大类自动归组 · 仅展示已建分类</span>
               </div>
 
-              {rules.length === 0 ? (
-                <div className="py-12 text-center text-xs text-slate-400">
-                  暂无监控规则，可在左侧快速创建价格、溢价率或涨跌幅提醒。
-                </div>
-              ) : (
-                <div className="space-y-2.5 max-h-[640px] overflow-y-auto pr-1">
-                  {rules.map((r) => {
-                    const meta = MONITOR_RULE_META[r.rule_type] || MONITOR_RULE_META.weight_deviation;
-                    return (
-                      <div
-                        key={r.id}
-                        className={`p-3.5 rounded-2xl border transition-colors ${
-                          r.enabled
-                            ? "bg-slate-50/80 dark:bg-slate-900/60 border-slate-200/70 dark:border-slate-800"
-                            : "bg-slate-50/30 dark:bg-slate-900/20 border-slate-100 dark:border-slate-800/50 opacity-65"
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className={`px-2 py-0.5 rounded-md text-[10px] font-semibold ${meta.color}`}>
-                                {meta.short}
-                              </span>
-                              <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                                {r.name}
-                              </span>
-                            </div>
-                            <div className="text-xs font-medium text-indigo-700 dark:text-indigo-300 mt-1.5 tabular-nums">
-                              条件：{describeRuleCondition(r)}
-                            </div>
-                            <div className="text-[11px] text-slate-500 mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 tabular-nums">
-                              <span>
-                                标的：{r.asset_name || "全组合"}
-                                {r.asset_code ? ` (${r.asset_code})` : ""}
-                              </span>
-                              <span>冷却 {r.cooldown_hours}h</span>
-                              {r.last_triggered_at && (
-                                <span>上次触发：{fmtDateTime(r.last_triggered_at)}</span>
-                              )}
-                            </div>
-                            {r.custom_note && (
-                              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 bg-white/70 dark:bg-slate-950/60 px-2.5 py-1 rounded-lg border border-slate-100 dark:border-slate-800">
-                                备忘：{r.custom_note}
-                              </div>
-                            )}
-                          </div>
-
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              onClick={() => handleEvaluateOne(r.id)}
-                              disabled={checkingRuleId === r.id}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50"
-                              title="立即按最新行情检测此规则并推送"
-                            >
-                              <Play className="w-3 h-3" />
-                              检测
-                            </button>
-                            <button
-                              onClick={() => handleToggleRule(r)}
-                              className={`px-2.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer ${
-                                r.enabled
-                                  ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300"
-                                  : "bg-slate-200 text-slate-500 dark:bg-slate-800"
-                              }`}
-                            >
-                              {r.enabled ? "启用" : "暂停"}
-                            </button>
-                            <button
-                              onClick={() => handleDeleteRule(r.id)}
-                              className="p-1 rounded-lg text-slate-400 hover:text-rose-500 cursor-pointer"
-                              title="删除规则"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+              <div className="max-h-[680px] overflow-y-auto pr-1">
+                <GroupedRuleList
+                  rules={rules}
+                  checkingRuleId={checkingRuleId}
+                  onEvaluateOne={handleEvaluateOne}
+                  onToggleRule={handleToggleRule}
+                  onDeleteRule={handleDeleteRule}
+                  onEditRule={(r) => setEditingRule(r)}
+                  emptyText="暂无监控规则，可在左侧按单个/多个产品或合并品种快速创建。"
+                />
+              </div>
             </div>
           </div>
+
+          <MonitorRuleModal
+            open={editingRule != null}
+            onClose={() => setEditingRule(null)}
+            assets={assets}
+            groups={groups}
+            editingRule={editingRule}
+            onCreated={loadAll}
+          />
         </div>
       )}
 

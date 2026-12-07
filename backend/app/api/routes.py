@@ -244,6 +244,13 @@ def create_asset(payload: AssetCreate, db: Session = Depends(get_db)):
         auto_dca_enabled=payload.auto_dca_enabled,
         dca_day_of_week=payload.dca_day_of_week,
         dca_day_of_month=payload.dca_day_of_month,
+        dca_schedules=[s.model_dump() for s in payload.dca_schedules] if payload.dca_schedules else None,
+        dca_start_date=payload.dca_start_date,
+        dca_initial_periods=payload.dca_initial_periods,
+        dca_initial_invested=payload.dca_initial_invested,
+        dca_strategy=payload.dca_strategy,
+        dca_stop_mode=payload.dca_stop_mode,
+        dca_stop_value=payload.dca_stop_value,
         trade_commission_rate=payload.trade_commission_rate,
         spread_rate=payload.spread_rate,
         notes=payload.notes,
@@ -281,7 +288,31 @@ def update_asset(asset_id: int, payload: AssetUpdate, db: Session = Depends(get_
     if not asset:
         raise HTTPException(status_code=404, detail="资产不存在")
 
-    for k, v in payload.model_dump(exclude_unset=True).items():
+    data = payload.model_dump(exclude_unset=True)
+    # 若前端传入了组合定投 schedules，自动同步 dca_amount / dca_frequency 汇总字段保持兼容
+    if "dca_schedules" in data and data["dca_schedules"] is not None:
+        scheds = data["dca_schedules"]
+        if len(scheds) == 0:
+            asset.dca_schedules = []
+            if "dca_frequency" not in data:
+                asset.dca_frequency = "none"
+            if "dca_amount" not in data:
+                asset.dca_amount = 0.0
+        else:
+            asset.dca_schedules = scheds
+            if len(scheds) == 1:
+                asset.dca_frequency = scheds[0]["frequency"]
+                asset.dca_amount = float(scheds[0]["amount"])
+                if scheds[0]["frequency"] in ("weekly", "biweekly"):
+                    asset.dca_day_of_week = scheds[0].get("day")
+                elif scheds[0]["frequency"] == "monthly":
+                    asset.dca_day_of_month = scheds[0].get("day")
+            else:
+                asset.dca_frequency = "custom"
+                asset.dca_amount = round(sum(float(s["amount"]) for s in scheds), 2)
+        data.pop("dca_schedules", None)
+
+    for k, v in data.items():
         setattr(asset, k, v)
     db.add(asset)
     db.commit()
@@ -608,6 +639,7 @@ def rebalance_calculate(payload: RebalanceCalcRequest, db: Session = Depends(get
         mode=payload.mode,
         cash_amount=payload.cash_amount,
         min_trade_amount=payload.min_trade_amount,
+        use_groups=payload.use_groups,
     )
 
 
@@ -651,43 +683,101 @@ def rebalance_execute(payload: RebalanceExecuteRequest, db: Session = Depends(ge
 
 
 class BatchWeightsRequest(BaseModel):
-    weights: dict[int, float]
+    weights: dict[int, float] = {}
+    group_weights: dict[int, float] = {}
 
 
 @router.post("/rebalance/weights")
 def update_target_weights(payload: BatchWeightsRequest, db: Session = Depends(get_db)):
+    updated = 0
     for aid, w in payload.weights.items():
         asset = db.query(Asset).filter(Asset.id == aid).first()
         if asset:
             asset.target_weight = round(max(0.0, min(100.0, float(w))), 2)
             db.add(asset)
+            updated += 1
+    for gid, w in payload.group_weights.items():
+        grp = db.query(AssetGroup).filter(AssetGroup.id == gid).first()
+        if grp:
+            grp.target_weight = round(max(0.0, min(100.0, float(w))), 2)
+            db.add(grp)
+            updated += 1
     db.commit()
-    return {"updated": len(payload.weights)}
+    return {"updated": updated}
 
 
-def _serialize_rule(r: RebalanceRule, asset_map: dict[int, Asset]) -> dict[str, Any]:
+def _serialize_rule(
+    r: RebalanceRule,
+    asset_map: dict[int, Asset],
+    group_map: dict[int, AssetGroup],
+) -> dict[str, Any]:
     d = {c.name: getattr(r, c.name) for c in r.__table__.columns}
-    a = asset_map.get(r.asset_id) if r.asset_id else None
-    d["asset_name"] = a.name if a else "全组合标的"
-    d["asset_code"] = a.code if a else None
+    t_asset_ids: list[int] = list(r.target_asset_ids or [])
+    if not t_asset_ids and r.asset_id:
+        t_asset_ids = [r.asset_id]
+    t_group_ids: list[int] = list(r.target_group_ids or [])
+
+    labels: list[dict[str, Any]] = []
+    for gid in t_group_ids:
+        g = group_map.get(gid)
+        if g:
+            labels.append({"type": "group", "id": g.id, "name": g.name, "code": None, "color": g.color})
+    for aid in t_asset_ids:
+        a = asset_map.get(aid)
+        if a:
+            labels.append({"type": "asset", "id": a.id, "name": a.name, "code": a.code, "color": None})
+
+    d["target_asset_ids"] = t_asset_ids
+    d["target_group_ids"] = t_group_ids
+    d["target_labels"] = labels
+
+    if len(labels) == 0:
+        d["asset_name"] = "全部标的"
+        d["asset_code"] = None
+    elif len(labels) == 1 and labels[0]["type"] == "asset":
+        d["asset_name"] = labels[0]["name"]
+        d["asset_code"] = labels[0]["code"]
+    else:
+        d["asset_name"] = "、".join(lb["name"] for lb in labels[:3]) + (f" 等{len(labels)}项" if len(labels) > 3 else "")
+        d["asset_code"] = None
     return d
+
+
+def _normalize_rule_targets(data: dict[str, Any]) -> None:
+    """规范化规则绑定目标：同步 target_asset_ids / target_group_ids 与向后兼容的 asset_id."""
+    has_multi = "target_asset_ids" in data or "target_group_ids" in data
+    if has_multi:
+        a_ids = [int(x) for x in (data.get("target_asset_ids") or [])]
+        g_ids = [int(x) for x in (data.get("target_group_ids") or [])]
+        data["target_asset_ids"] = list(dict.fromkeys(a_ids)) if a_ids else None
+        data["target_group_ids"] = list(dict.fromkeys(g_ids)) if g_ids else None
+        if len(a_ids) == 1 and not g_ids:
+            data["asset_id"] = a_ids[0]
+        else:
+            data["asset_id"] = None
+    elif data.get("asset_id") is not None:
+        data["target_asset_ids"] = [int(data["asset_id"])]
 
 
 @router.get("/rules", response_model=list[RebalanceRuleOut])
 def list_rules(db: Session = Depends(get_db)):
     rules = db.query(RebalanceRule).order_by(RebalanceRule.id.desc()).all()
     asset_map = {a.id: a for a in db.query(Asset).all()}
-    return [_serialize_rule(r, asset_map) for r in rules]
+    group_map = {g.id: g for g in db.query(AssetGroup).all()}
+    return [_serialize_rule(r, asset_map, group_map) for r in rules]
 
 
 @router.post("/rules", response_model=RebalanceRuleOut)
 def create_rule(payload: RebalanceRuleCreate, db: Session = Depends(get_db)):
-    rule = RebalanceRule(**payload.model_dump())
+    data = payload.model_dump()
+    _normalize_rule_targets(data)
+    rule = RebalanceRule(**data)
     db.add(rule)
     db.commit()
     db.refresh(rule)
     asset_map = {a.id: a for a in db.query(Asset).all()}
-    return _serialize_rule(rule, asset_map)
+    group_map = {g.id: g for g in db.query(AssetGroup).all()}
+    return _serialize_rule(rule, asset_map, group_map)
 
 
 @router.patch("/rules/{rule_id}", response_model=RebalanceRuleOut)
@@ -695,13 +785,16 @@ def update_rule(rule_id: int, payload: RebalanceRuleUpdate, db: Session = Depend
     rule = db.query(RebalanceRule).filter(RebalanceRule.id == rule_id).first()
     if not rule:
         raise HTTPException(status_code=404, detail="规则不存在")
-    for k, v in payload.model_dump(exclude_unset=True).items():
+    data = payload.model_dump(exclude_unset=True)
+    _normalize_rule_targets(data)
+    for k, v in data.items():
         setattr(rule, k, v)
     db.add(rule)
     db.commit()
     db.refresh(rule)
     asset_map = {a.id: a for a in db.query(Asset).all()}
-    return _serialize_rule(rule, asset_map)
+    group_map = {g.id: g for g in db.query(AssetGroup).all()}
+    return _serialize_rule(rule, asset_map, group_map)
 
 
 @router.delete("/rules/{rule_id}")

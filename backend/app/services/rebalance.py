@@ -4,7 +4,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.models.models import AlertLog, Asset, RebalanceRule, WebhookChannel
-from app.services.portfolio import enrich_assets
+from app.services.portfolio import enrich_assets, enrich_groups
 from app.services.webhook import send_webhook_message
 
 
@@ -26,34 +26,114 @@ def _estimate_fee_rate(item: dict[str, Any], side: str) -> float:
     return 0.05
 
 
+def _pick_group_exec_member(members: list[dict[str, Any]], side: str) -> dict[str, Any]:
+    """为合并品种选出最优执行成员（买入优先不暂停且限额高、费率低；卖出优先市值最大）."""
+    if side == "sell":
+        return max(members, key=lambda m: (m.get("market_value") or 0.0, m.get("price_cny") or 0.0))
+
+    def buy_rank(m: dict[str, Any]) -> tuple[int, int, float, float]:
+        is_open = 1 if m.get("purchase_status") != "暂停申购" else 0
+        is_unlimited = 1 if m.get("daily_limit_amount") is None else 0
+        limit_val = float(m.get("daily_limit_amount") or 0.0)
+        fee = _estimate_fee_rate(m, "buy")
+        return (is_open, is_unlimited, limit_val, -fee)
+
+    return max(members, key=buy_rank)
+
+
 def calculate_rebalance_plan(
     db: Session,
     mode: str = "cashflow",
     cash_amount: float = 5000.0,
     min_trade_amount: float = 100.0,
+    use_groups: bool = True,
 ) -> dict[str, Any]:
     """
     测算调仓方案：
     - mode == 'full': 存量再平衡（卖出超配 + 买入低配）
     - mode == 'cashflow': 现金流增量再平衡（仅用新增定投资金买低配，免卖出手续费）
+    - use_groups == True: 自动将已建投资组合（AssetGroup）内的同品种产品仓位相加合并计算偏离与调仓金额
     """
     items = enrich_assets(db)
-    planned = [i for i in items if (i.get("target_weight") or 0) > 0 or i["market_value"] > 0]
-    total_mv = sum(i["market_value"] for i in planned)
-    raw_target_sum = sum(i["target_weight"] or 0.0 for i in planned)
+    groups = enrich_groups(db, items) if use_groups else []
+    item_by_id = {i["id"]: i for i in items}
 
-    actions: list[dict[str, Any]] = []
     warnings: list[str] = []
+    planned: list[dict[str, Any]] = []
+    grouped_asset_ids: set[int] = set()
+    overlap_assets: list[str] = []
+
+    if use_groups and groups:
+        for g in groups:
+            member_items: list[dict[str, Any]] = []
+            for aid in g.get("asset_ids") or []:
+                m = item_by_id.get(aid)
+                if not m:
+                    continue
+                if aid in grouped_asset_ids:
+                    overlap_assets.append(m["name"])
+                    continue
+                grouped_asset_ids.add(aid)
+                member_items.append(m)
+            if not member_items:
+                continue
+            mv = round(sum(m["market_value"] for m in member_items), 2)
+            tw = float(g.get("target_weight") or 0.0)
+            if tw <= 0 and mv <= 0:
+                continue
+            best_buy = _pick_group_exec_member(member_items, "buy")
+            best_sell = _pick_group_exec_member(member_items, "sell")
+            planned.append({
+                "item_type": "group",
+                "group_id": g["id"],
+                "id": best_buy["id"],
+                "code": f"{len(member_items)}只合并",
+                "name": g["name"],
+                "color": g.get("color") or "#4F46E5",
+                "asset_type": "group",
+                "market_value": mv,
+                "target_weight": tw,
+                "price_cny": best_buy["price_cny"],
+                "members": member_items,
+                "best_buy_member": best_buy,
+                "best_sell_member": best_sell,
+            })
+
+        if overlap_assets:
+            warnings.append(
+                f"检测到以下产品同时属于多个组合，调仓测算已自动去重防重复计入：{', '.join(dict.fromkeys(overlap_assets))}"
+            )
+
+    for i in items:
+        if i["id"] in grouped_asset_ids:
+            continue
+        if (i.get("target_weight") or 0) > 0 or i["market_value"] > 0:
+            planned.append({
+                **i,
+                "item_type": "asset",
+                "group_id": None,
+                "color": None,
+                "members": [],
+            })
+
+    total_mv = sum(i["market_value"] for i in planned)
+    for p in planned:
+        p["actual_weight"] = round(p["market_value"] / total_mv * 100.0, 2) if total_mv > 0 else 0.0
+
+    raw_target_sum = sum(i["target_weight"] or 0.0 for i in planned)
+    actions: list[dict[str, Any]] = []
 
     if raw_target_sum <= 0:
         return {
             "mode": mode,
+            "use_groups": bool(use_groups and groups),
+            "group_count": len(groups),
             "current_total_value": round(total_mv, 2),
             "post_total_value": round(total_mv + (cash_amount if mode == "cashflow" else 0.0), 2),
             "target_weight_sum": 0.0,
             "estimated_total_fee": 0.0,
             "actions": [],
-            "warnings": ["尚未设置目标仓位权重，请先在资产列表或调仓规划中设置目标占比。"],
+            "warnings": warnings + ["尚未设置目标仓位权重，请先在资产列表或调仓规划中设置目标占比。"],
         }
 
     if abs(raw_target_sum - 100.0) > 0.5:
@@ -69,6 +149,91 @@ def calculate_rebalance_plan(
         target_val = post_total * (norm_target / 100.0)
         diff = target_val - item["market_value"]
         deficits.append((item, norm_target, diff))
+
+    def _build_action(item: dict[str, Any], norm_target: float, action_type: str, trade_amt: float) -> dict[str, Any]:
+        nonlocal total_est_fee
+        is_group = item["item_type"] == "group"
+        exec_item = (
+            (item["best_buy_member"] if action_type != "sell" else item["best_sell_member"])
+            if is_group
+            else item
+        )
+
+        fee_rate = _estimate_fee_rate(exec_item, action_type) if action_type != "hold" else 0.0
+        est_fee = round(trade_amt * fee_rate / 100.0, 2)
+        total_est_fee += est_fee
+
+        note_list: list[str] = []
+        if action_type == "buy":
+            if is_group:
+                open_members = [m for m in item["members"] if m.get("purchase_status") != "暂停申购"]
+                if not open_members:
+                    note_list.append("组内产品当前均暂停申购，无法执行")
+                    warnings.append(f"合并品种「{item['name']}」内所有基金均暂停申购")
+                else:
+                    has_unlimited = any(m.get("daily_limit_amount") is None for m in open_members)
+                    if not has_unlimited:
+                        combined_limit = sum(float(m.get("daily_limit_amount") or 0.0) for m in open_members)
+                        if trade_amt > combined_limit:
+                            note_list.append(
+                                f"组内合计单日限购 ¥{combined_limit:,.0f}，建议跨基金分多日定投"
+                            )
+                            warnings.append(
+                                f"合并品种「{item['name']}」建议买入 ¥{trade_amt:,.0f} 超出组内合计单日限购 ¥{combined_limit:,.0f}"
+                            )
+            else:
+                if item.get("purchase_status") == "暂停申购":
+                    note_list.append("当前暂停申购，无法执行")
+                    warnings.append(f"{item['name']}({item['code']}) 当前暂停申购")
+                elif item.get("daily_limit_amount") and trade_amt > item["daily_limit_amount"]:
+                    note_list.append(f"超出单日限购 ¥{item['daily_limit_amount']:,.0f}，建议分多日定投")
+                    warnings.append(f"{item['name']} 建议买入 ¥{trade_amt:,.0f} 超出单日限购 ¥{item['daily_limit_amount']:,.0f}")
+                if item.get("premium_rate") is not None and item["premium_rate"] >= 2.0:
+                    note_list.append(f"场内高溢价 {item['premium_rate']:.2f}%，注意溢价回落风险")
+                    warnings.append(f"{item['name']}({item['code']}) 当前场内溢价率高达 {item['premium_rate']:.2f}%")
+
+        signed_delta = trade_amt if action_type == "buy" else (-trade_amt if action_type == "sell" else 0.0)
+        post_val = max(0.0, item["market_value"] + signed_delta)
+        post_weight = round(post_val / post_total * 100.0, 2) if post_total > 0 else 0.0
+        exec_price = exec_item["price_cny"]
+        est_shares = round(trade_amt / exec_price, 4) if (exec_price > 0 and trade_amt > 0) else 0.0
+
+        member_summaries = [
+            {
+                "asset_id": m["id"],
+                "code": m["code"],
+                "name": m["name"],
+                "market_value": m["market_value"],
+                "actual_weight": round(m["market_value"] / total_mv * 100.0, 2) if total_mv > 0 else 0.0,
+                "daily_limit_amount": m.get("daily_limit_amount"),
+                "purchase_status": m.get("purchase_status"),
+            }
+            for m in (item.get("members") or [])
+        ]
+
+        return {
+            "item_type": item["item_type"],
+            "group_id": item.get("group_id"),
+            "color": item.get("color"),
+            "asset_id": exec_item["id"],
+            "code": item["code"],
+            "name": item["name"],
+            "asset_type": item["asset_type"],
+            "recommended_member_name": f"{exec_item['name']} ({exec_item['code']})" if is_group else None,
+            "members": member_summaries,
+            "current_value": item["market_value"],
+            "current_weight": item["actual_weight"],
+            "target_weight": round(norm_target, 2),
+            "deviation": round(item["actual_weight"] - norm_target, 2),
+            "action": action_type,
+            "trade_amount": trade_amt,
+            "estimated_shares": est_shares,
+            "estimated_fee": est_fee,
+            "fee_rate_pct": fee_rate,
+            "post_weight": post_weight,
+            "price_cny": exec_price,
+            "risk_note": "；".join(note_list) if note_list else None,
+        }
 
     if mode == "cashflow":
         pos_deficits = [(it, nt, df) for it, nt, df in deficits if df > 0]
@@ -87,47 +252,8 @@ def calculate_rebalance_plan(
                 action_type = "buy"
                 trade_amt = round(buy_amt, 2)
 
-            fee_rate = _estimate_fee_rate(item, "buy") if action_type == "buy" else 0.0
-            est_fee = round(trade_amt * fee_rate / 100.0, 2)
-            total_est_fee += est_fee
-
-            # 检查限购与溢价风险提示
-            note_list = []
-            if action_type == "buy":
-                if item.get("purchase_status") == "暂停申购":
-                    note_list.append("当前暂停申购，无法执行")
-                    warnings.append(f"{item['name']}({item['code']}) 当前暂停申购")
-                elif item.get("daily_limit_amount") and trade_amt > item["daily_limit_amount"]:
-                    note_list.append(f"超出单日限购 ¥{item['daily_limit_amount']:,.0f}，建议分多日定投")
-                    warnings.append(f"{item['name']} 建议买入 ¥{trade_amt:,.0f} 超出单日限购 ¥{item['daily_limit_amount']:,.0f}")
-                if item.get("premium_rate") is not None and item["premium_rate"] >= 2.0:
-                    note_list.append(f"场内高溢价 {item['premium_rate']:.2f}%，注意溢价回落风险")
-                    warnings.append(f"{item['name']}({item['code']}) 当前场内溢价率高达 {item['premium_rate']:.2f}%")
-
-            post_val = item["market_value"] + trade_amt
-            post_weight = round(post_val / post_total * 100.0, 2) if post_total > 0 else 0.0
-            est_shares = round(trade_amt / item["price_cny"], 4) if (item["price_cny"] > 0 and trade_amt > 0) else 0.0
-
-            actions.append({
-                "asset_id": item["id"],
-                "code": item["code"],
-                "name": item["name"],
-                "asset_type": item["asset_type"],
-                "current_value": item["market_value"],
-                "current_weight": item["actual_weight"],
-                "target_weight": round(norm_target, 2),
-                "deviation": round(item["actual_weight"] - norm_target, 2),
-                "action": action_type,
-                "trade_amount": trade_amt,
-                "estimated_shares": est_shares,
-                "estimated_fee": est_fee,
-                "fee_rate_pct": fee_rate,
-                "post_weight": post_weight,
-                "price_cny": item["price_cny"],
-                "risk_note": "；".join(note_list) if note_list else None,
-            })
+            actions.append(_build_action(item, norm_target, action_type, trade_amt))
     else:
-        # 存量卖高买低
         for item, norm_target, diff in deficits:
             if abs(diff) < min_trade_amount:
                 action_type = "hold"
@@ -139,48 +265,13 @@ def calculate_rebalance_plan(
                 action_type = "sell"
                 trade_amt = round(abs(diff), 2)
 
-            fee_rate = _estimate_fee_rate(item, action_type) if action_type != "hold" else 0.0
-            est_fee = round(trade_amt * fee_rate / 100.0, 2)
-            total_est_fee += est_fee
-
-            note_list = []
-            if action_type == "buy":
-                if item.get("purchase_status") == "暂停申购":
-                    note_list.append("当前暂停申购")
-                    warnings.append(f"{item['name']} 当前暂停申购")
-                elif item.get("daily_limit_amount") and trade_amt > item["daily_limit_amount"]:
-                    note_list.append(f"超出单日限购 ¥{item['daily_limit_amount']:,.0f}")
-                    warnings.append(f"{item['name']} 建议买入超出单日限购")
-                if item.get("premium_rate") is not None and item["premium_rate"] >= 2.0:
-                    note_list.append(f"高溢价 {item['premium_rate']:.2f}%")
-
-            signed_delta = trade_amt if action_type == "buy" else (-trade_amt if action_type == "sell" else 0.0)
-            post_val = max(0.0, item["market_value"] + signed_delta)
-            post_weight = round(post_val / post_total * 100.0, 2) if post_total > 0 else 0.0
-            est_shares = round(trade_amt / item["price_cny"], 4) if (item["price_cny"] > 0 and trade_amt > 0) else 0.0
-
-            actions.append({
-                "asset_id": item["id"],
-                "code": item["code"],
-                "name": item["name"],
-                "asset_type": item["asset_type"],
-                "current_value": item["market_value"],
-                "current_weight": item["actual_weight"],
-                "target_weight": round(norm_target, 2),
-                "deviation": round(item["actual_weight"] - norm_target, 2),
-                "action": action_type,
-                "trade_amount": trade_amt,
-                "estimated_shares": est_shares,
-                "estimated_fee": est_fee,
-                "fee_rate_pct": fee_rate,
-                "post_weight": post_weight,
-                "price_cny": item["price_cny"],
-                "risk_note": "；".join(note_list) if note_list else None,
-            })
+            actions.append(_build_action(item, norm_target, action_type, trade_amt))
 
     actions.sort(key=lambda x: abs(x["deviation"]), reverse=True)
     return {
         "mode": mode,
+        "use_groups": bool(use_groups and groups),
+        "group_count": len(groups),
         "current_total_value": round(total_mv, 2),
         "post_total_value": round(post_total, 2),
         "target_weight_sum": round(raw_target_sum, 2),
@@ -298,7 +389,7 @@ def _evaluate_single_rule_against_items(
             hit_asset_id = hits[0][0]["id"]
             hit_severity = "critical" if abs(hits[0][1]) >= 5.0 else "warning"
             lines = [
-                f"- **{it['name']} ({it['code']})**：现价 ¥{it['price_cny']:.4f}，**{reason}**"
+                f"- **{it['name']} ({it['code']})**：{'组合市值 ¥' + format(it['market_value'], ',.2f') if it.get('is_group') else '现价 ¥' + format(it['price_cny'], '.4f')}，**{reason}**"
                 for it, _, reason in hits[:5]
             ]
             hit_title = f"单日涨跌幅异动提醒：{rule.name}"
@@ -509,7 +600,7 @@ def _evaluate_single_rule_against_items(
             drops.sort(key=lambda x: x[1])
             hit_asset_id = drops[0][0]["id"]
             lines = [
-                f"- **{it['name']} ({it['code']})**：当前跌 **{chg:.2f}%**（现价 ¥{it['price_cny']:.4f}）"
+                f"- **{it['name']} ({it['code']})**：当前跌 **{chg:.2f}%**（{'组合市值 ¥' + format(it['market_value'], ',.2f') if it.get('is_group') else '现价 ¥' + format(it['price_cny'], '.4f')}）"
                 for it, chg in drops[:5]
             ]
             hit_title = f"急跌定投加仓机会（跌幅≥{abs(rule.threshold_value)}%）"
@@ -525,6 +616,35 @@ def _evaluate_single_rule_against_items(
     return hit_title, hit_msg, hit_suggestion, hit_severity, hit_asset_id
 
 
+def _group_to_rule_candidate(g: dict[str, Any]) -> dict[str, Any]:
+    """将投资组合（合并品种）转为规则引擎可直接评估的候选对象."""
+    return {
+        "id": None,
+        "group_id": g["id"],
+        "is_group": True,
+        "code": f"{g['member_count']}只合并",
+        "name": f"[组合] {g['name']}",
+        "asset_type": "group",
+        "current_price": 0.0,
+        "price_cny": 0.0,
+        "change_pct": g.get("daily_pnl_pct", 0.0),
+        "estimated_change_pct": None,
+        "market_value": g.get("market_value", 0.0),
+        "cost_basis": g.get("cost_basis", 0.0),
+        "unrealized_pnl": g.get("unrealized_pnl", 0.0),
+        "unrealized_pnl_pct": g.get("unrealized_pnl_pct", 0.0),
+        "actual_weight": g.get("actual_weight", 0.0),
+        "target_weight": g.get("target_weight", 0.0),
+        "premium_rate": None,
+        "pe_ttm": None,
+        "pb": None,
+        "purchase_status": None,
+        "daily_limit_amount": None,
+        "holding_fee_total": None,
+        "purchase_fee_discount": None,
+    }
+
+
 def evaluate_rebalance_rules(
     db: Session,
     force_check: bool = False,
@@ -533,7 +653,8 @@ def evaluate_rebalance_rules(
     rule_id: int | None = None,
 ) -> list[dict[str, Any]]:
     """
-    巡检所有启用（或指定单条）的监控与调仓规则，触发时写入 AlertLog 并通过 Webhook 推送。
+    巡检所有启用（或指定单条）的监控与调仓规则，支持单产品、多产品、合并品种（投资组合）及全局规则，
+    触发时写入 AlertLog 并通过 Webhook 推送。
     """
     q = db.query(RebalanceRule)
     if rule_id is not None:
@@ -545,7 +666,19 @@ def evaluate_rebalance_rules(
         return []
 
     items = enrich_assets(db)
+    groups = enrich_groups(db, items)
     item_by_id = {i["id"]: i for i in items}
+    group_by_id = {g["id"]: g for g in groups}
+    group_cand_by_id = {g["id"]: _group_to_rule_candidate(g) for g in groups}
+
+    # 已被投资组合纳管的产品 ID 集合（用于全局仓位偏离巡检时按合并品种汇总计算）
+    grouped_asset_ids: set[int] = set()
+    for g in groups:
+        grouped_asset_ids.update(g.get("asset_ids") or [])
+
+    # 仅按成员资产自身指标检查的规则类型（若规则绑定了组合，则自动展开为组内成员）
+    member_level_rule_types = {"price_target", "etf_premium", "fund_limit", "fee_change", "valuation_pe"}
+
     now = datetime.now()
     triggered_alerts: list[dict[str, Any]] = []
 
@@ -554,7 +687,38 @@ def evaluate_rebalance_rules(
             if now - rule.last_triggered_at < timedelta(hours=rule.cooldown_hours or 24):
                 continue
 
-        candidates = [item_by_id[rule.asset_id]] if (rule.asset_id and rule.asset_id in item_by_id) else items
+        t_asset_ids: list[int] = list(rule.target_asset_ids or [])
+        if not t_asset_ids and rule.asset_id:
+            t_asset_ids = [rule.asset_id]
+        t_group_ids: list[int] = list(rule.target_group_ids or [])
+
+        if t_asset_ids or t_group_ids:
+            candidates: list[dict[str, Any]] = []
+            seen_asset_ids: set[int] = set()
+            for gid in t_group_ids:
+                g = group_by_id.get(gid)
+                if not g:
+                    continue
+                if rule.rule_type in member_level_rule_types:
+                    for mid in g.get("asset_ids") or []:
+                        if mid in item_by_id and mid not in seen_asset_ids:
+                            candidates.append(item_by_id[mid])
+                            seen_asset_ids.add(mid)
+                else:
+                    candidates.append(group_cand_by_id[gid])
+            for aid in t_asset_ids:
+                if aid in item_by_id and aid not in seen_asset_ids:
+                    candidates.append(item_by_id[aid])
+                    seen_asset_ids.add(aid)
+        else:
+            # 全局规则：仓位偏离若存在合并品种，优先按「合并品种 + 未归组单品」统一核算，避免重复或误报
+            if rule.rule_type == "weight_deviation" and groups:
+                candidates = [group_cand_by_id[g["id"]] for g in groups] + [
+                    it for it in items if it["id"] not in grouped_asset_ids
+                ]
+            else:
+                candidates = items
+
         hit_title, hit_msg, hit_suggestion, hit_severity, hit_asset_id = _evaluate_single_rule_against_items(
             rule, candidates, items, force_check=force_check, limit_changes=limit_changes, fee_changes=fee_changes
         )

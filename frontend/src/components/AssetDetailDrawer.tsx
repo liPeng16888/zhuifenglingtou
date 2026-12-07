@@ -19,8 +19,9 @@ import {
   ClipboardCheck,
   CalendarClock,
   Play,
+  Plus,
 } from "lucide-react";
-import type { Asset } from "@/lib/types";
+import type { Asset, DcaScheduleItem } from "@/lib/types";
 import { api } from "@/lib/api";
 import {
   ASSET_TYPE_META,
@@ -63,13 +64,16 @@ export function AssetDetailDrawer({
   const [monitorOpen, setMonitorOpen] = useState(false);
   const [initHoldingOpen, setInitHoldingOpen] = useState(false);
 
-  // 可编辑规划与自定义费率
+  // 可编辑规划、天天基金风格组合定投计划与自定义费率
   const [targetWeight, setTargetWeight] = useState("0");
-  const [dcaAmount, setDcaAmount] = useState("0");
-  const [dcaFreq, setDcaFreq] = useState("monthly");
+  const [schedules, setSchedules] = useState<DcaScheduleItem[]>([]);
   const [autoDcaEnabled, setAutoDcaEnabled] = useState(false);
-  const [dcaDayOfWeek, setDcaDayOfWeek] = useState("3");
-  const [dcaDayOfMonth, setDcaDayOfMonth] = useState("15");
+  const [dcaStartDate, setDcaStartDate] = useState("");
+  const [dcaInitialPeriods, setDcaInitialPeriods] = useState("0");
+  const [dcaInitialInvested, setDcaInitialInvested] = useState("0");
+  const [dcaStrategy, setDcaStrategy] = useState<"normal" | "smart_ma" | "target_profit">("normal");
+  const [dcaStopMode, setDcaStopMode] = useState<"none" | "amount" | "periods">("none");
+  const [dcaStopValue, setDcaStopValue] = useState("");
   const [customFee, setCustomFee] = useState("");
   const [lockPurchaseFee, setLockPurchaseFee] = useState(false);
 
@@ -79,12 +83,40 @@ export function AssetDetailDrawer({
     setHistRange("180d");
     setHistInterval("1d");
     setTargetWeight(String(asset.target_weight ?? 0));
-    setDcaAmount(String(asset.dca_amount ?? 0));
-    setDcaFreq(asset.dca_frequency || "monthly");
     setAutoDcaEnabled(Boolean(asset.auto_dca_enabled));
-    setDcaDayOfWeek(String(asset.dca_day_of_week ?? 3));
-    setDcaDayOfMonth(String(asset.dca_day_of_month ?? 15));
+    setDcaStartDate(asset.dca_start_date || "");
+    setDcaInitialPeriods(String(asset.dca_initial_periods ?? 0));
+    setDcaInitialInvested(String(asset.dca_initial_invested ?? 0));
+    setDcaStrategy(asset.dca_strategy || "normal");
+    setDcaStopMode(asset.dca_stop_mode || "none");
+    setDcaStopValue(asset.dca_stop_value != null ? String(asset.dca_stop_value) : "");
     setLockPurchaseFee(Boolean(asset.lock_purchase_fee));
+
+    if (asset.dca_schedules && asset.dca_schedules.length > 0) {
+      setSchedules(asset.dca_schedules);
+    } else if (
+      asset.dca_amount > 0 &&
+      asset.dca_frequency &&
+      asset.dca_frequency !== "none" &&
+      asset.dca_frequency !== "custom"
+    ) {
+      const f = asset.dca_frequency as DcaScheduleItem["frequency"];
+      setSchedules([
+        {
+          frequency: f,
+          day:
+            f === "weekly" || f === "biweekly"
+              ? asset.dca_day_of_week ?? 3
+              : f === "monthly"
+              ? asset.dca_day_of_month ?? 15
+              : null,
+          amount: asset.dca_amount,
+        },
+      ]);
+    } else {
+      setSchedules([]);
+    }
+
     if (asset.asset_type === "otc_fund") {
       setCustomFee(asset.purchase_fee_discount != null ? String(asset.purchase_fee_discount) : "0.15");
     } else if (asset.asset_type === "etf" || asset.asset_type === "stock") {
@@ -133,17 +165,62 @@ export function AssetDetailDrawer({
     }
   };
 
+  const addScheduleRow = () => {
+    setSchedules((prev) => [
+      ...prev,
+      {
+        frequency: prev.length === 0 ? "daily" : "monthly",
+        day: prev.length === 0 ? null : 15,
+        amount: 100,
+      },
+    ]);
+  };
+
+  const updateScheduleRow = (idx: number, patch: Partial<DcaScheduleItem>) => {
+    setSchedules((prev) =>
+      prev.map((row, i) => {
+        if (i !== idx) return row;
+        const next = { ...row, ...patch };
+        if (patch.frequency) {
+          if (patch.frequency === "daily") next.day = null;
+          else if (patch.frequency === "weekly" || patch.frequency === "biweekly") {
+            if (next.day == null || next.day > 6) next.day = 3;
+          } else if (patch.frequency === "monthly") {
+            if (next.day == null || next.day < 1 || next.day > 28) next.day = 15;
+          }
+        }
+        return next;
+      })
+    );
+  };
+
+  const removeScheduleRow = (idx: number) => {
+    setSchedules((prev) => prev.filter((_, i) => i !== idx));
+  };
+
   const handleSaveConfig = async () => {
     if (!detail) return;
     setSaving(true);
     try {
+      const cleanedSchedules = schedules
+        .filter((s) => Number(s.amount) > 0)
+        .map((s) => ({
+          frequency: s.frequency,
+          day: s.frequency === "daily" ? null : s.day ?? (s.frequency === "monthly" ? 15 : 3),
+          amount: Number(s.amount),
+        }));
+
       const payload: Record<string, unknown> = {
         target_weight: parseFloat(targetWeight) || 0,
-        dca_amount: parseFloat(dcaAmount) || 0,
-        dca_frequency: dcaFreq,
-        auto_dca_enabled: autoDcaEnabled,
-        dca_day_of_week: parseInt(dcaDayOfWeek, 10),
-        dca_day_of_month: parseInt(dcaDayOfMonth, 10),
+        dca_schedules: cleanedSchedules,
+        auto_dca_enabled: cleanedSchedules.length > 0 ? autoDcaEnabled : false,
+        dca_start_date: dcaStartDate || null,
+        dca_initial_periods: Math.max(0, parseInt(dcaInitialPeriods, 10) || 0),
+        dca_initial_invested: Math.max(0, parseFloat(dcaInitialInvested) || 0),
+        dca_strategy: dcaStrategy,
+        dca_stop_mode: dcaStopMode,
+        dca_stop_value:
+          dcaStopMode !== "none" && dcaStopValue !== "" ? Math.max(0, parseFloat(dcaStopValue) || 0) : null,
       };
       const feeVal = parseFloat(customFee);
       if (!Number.isNaN(feeVal)) {
@@ -158,7 +235,7 @@ export function AssetDetailDrawer({
       }
       const updated = await api.updateAsset(detail.id, payload);
       setDetail(updated);
-      toast("配置与自定义费率已保存", "success");
+      toast("定投计划与费率配置已保存", "success");
       onUpdated();
     } catch (err: unknown) {
       toast(err instanceof Error ? err.message : "保存失败", "error");
@@ -709,10 +786,342 @@ export function AssetDetailDrawer({
               </div>
             )}
 
-            {/* 规划与自定义费率微调 */}
-            <div className="rounded-2xl border border-slate-200/70 dark:border-slate-800 p-4 space-y-3">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">定投规划与费率配置</h3>
+            {/* 天天基金同款：组合定投计划与费率配置 */}
+            <div className="rounded-2xl border border-slate-200/70 dark:border-slate-800 p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">定投计划与费率配置</h3>
+                  {detail.dca_start_date && (
+                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                      创建于 {detail.dca_start_date}
+                    </span>
+                  )}
+                </div>
+                {detail.dca_is_completed ? (
+                  <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-500/30">
+                    已达目标自动暂停
+                  </span>
+                ) : detail.auto_dca_enabled && schedules.length > 0 ? (
+                  <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-500/30">
+                    自动定投运行中
+                  </span>
+                ) : null}
+              </div>
+
+              {/* 定投进度总览卡片（对标天天基金定投计划详情） */}
+              {(schedules.length > 0 || (detail.dca_total_periods ?? 0) > 0 || (detail.dca_total_invested ?? 0) > 0) && (
+                <div className="rounded-xl bg-gradient-to-br from-indigo-50/90 via-sky-50/60 to-white dark:from-indigo-500/15 dark:via-slate-900 dark:to-slate-900 border border-indigo-100 dark:border-indigo-500/20 p-3.5 space-y-3">
+                  <div className="grid grid-cols-3 gap-2.5 text-xs">
+                    <div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">定投累计投入</div>
+                      <div className="text-base font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">
+                        {fmtCNY(detail.dca_total_invested ?? 0)}
+                      </div>
+                      {(detail.dca_initial_invested ?? 0) > 0 && (
+                        <div className="text-[10px] text-slate-400 tabular-nums">
+                          含外部已投 {fmtCNY(detail.dca_initial_invested ?? 0)}
+                        </div>
+                      )}
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">已定投 (期)</div>
+                      <div className="text-base font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">
+                        {detail.dca_total_periods ?? 0} <span className="text-xs font-normal text-slate-500">期</span>
+                      </div>
+                      {(detail.dca_initial_periods ?? 0) > 0 && (
+                        <div className="text-[10px] text-slate-400 tabular-nums">
+                          外部 {detail.dca_initial_periods ?? 0} 期 + 本站 {Math.max(0, (detail.dca_total_periods ?? 0) - (detail.dca_initial_periods ?? 0))} 期
+                        </div>
+                      )}
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">下次扣款计划</div>
+                      {detail.dca_is_completed ? (
+                        <div className="text-xs font-bold text-emerald-600 dark:text-emerald-400 mt-1">已达目标暂停</div>
+                      ) : detail.dca_next_run ? (
+                        <>
+                          <div className="text-xs font-bold text-indigo-700 dark:text-indigo-300 tabular-nums mt-1">
+                            {detail.dca_next_run.short_date}({detail.dca_next_run.weekday})
+                          </div>
+                          <div className="text-[11px] font-semibold text-rose-500 dark:text-rose-400 tabular-nums">
+                            定投 {fmtCNY(detail.dca_next_run.amount)}
+                          </div>
+                        </>
+                      ) : (
+                        <div className="text-xs text-slate-400 mt-1">保存组合后自动推算</div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 满额/满期暂停进度条 */}
+                  {detail.dca_stop_mode && detail.dca_stop_mode !== "none" && detail.dca_stop_value && detail.dca_stop_value > 0 && (
+                    <div className="pt-2 border-t border-indigo-100/80 dark:border-indigo-500/20 space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-slate-600 dark:text-slate-300 font-medium">
+                          {detail.dca_stop_mode === "amount"
+                            ? `定投满 ${fmtCNY(detail.dca_stop_value)} 即暂停`
+                            : `定投满 ${Math.round(detail.dca_stop_value)} 期即暂停`}
+                        </span>
+                        <span className="font-semibold text-indigo-600 dark:text-indigo-300 tabular-nums">
+                          {detail.dca_is_completed
+                            ? "已达成目标 ✓"
+                            : detail.dca_stop_mode === "amount"
+                            ? `剩余 ${fmtCNY(detail.dca_remaining_amount ?? 0)}`
+                            : `剩余 ${detail.dca_remaining_periods ?? 0} 期`}
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-indigo-100 dark:bg-slate-800 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all ${
+                            detail.dca_is_completed ? "bg-emerald-500" : "bg-indigo-500"
+                          }`}
+                          style={{
+                            width: `${Math.min(
+                              100,
+                              Math.max(
+                                2,
+                                detail.dca_stop_mode === "amount"
+                                  ? ((detail.dca_total_invested ?? 0) / detail.dca_stop_value) * 100
+                                  : ((detail.dca_total_periods ?? 0) / detail.dca_stop_value) * 100
+                              )
+                            )}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* 多组「日期 + 金额」组合定投编辑器 */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    定投方式（金额 + 日期组合）
+                  </span>
+                  <button
+                    type="button"
+                    onClick={addScheduleRow}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    添加日期+金额
+                  </button>
+                </div>
+
+                {schedules.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900/40 px-3 py-3 text-xs text-slate-400 text-center">
+                    当前为不定投状态。点击「+ 添加日期+金额」可添加单条或多条组合（如：每日交易日 ¥10 + 每月15日 ¥500）。
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {schedules.map((row, idx) => (
+                      <div
+                        key={idx}
+                        className="flex flex-wrap sm:flex-nowrap items-center gap-2 rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-900/60 p-2"
+                      >
+                        <select
+                          aria-label={`定投周期-${idx + 1}`}
+                          value={row.frequency}
+                          onChange={(e) =>
+                            updateScheduleRow(idx, {
+                              frequency: e.target.value as DcaScheduleItem["frequency"],
+                            })
+                          }
+                          className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs outline-none focus:border-indigo-500"
+                        >
+                          <option value="daily">
+                            每日({detail.asset_type === "crypto" ? "7×24" : "交易日"})
+                          </option>
+                          <option value="weekly">每周</option>
+                          <option value="biweekly">每两周</option>
+                          <option value="monthly">每月</option>
+                        </select>
+
+                        {(row.frequency === "weekly" || row.frequency === "biweekly") && (
+                          <select
+                            aria-label={`扣款星期-${idx + 1}`}
+                            value={String(row.day ?? 3)}
+                            onChange={(e) => updateScheduleRow(idx, { day: Number(e.target.value) })}
+                            className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs outline-none focus:border-indigo-500"
+                          >
+                            <option value="0">周一</option>
+                            <option value="1">周二</option>
+                            <option value="2">周三</option>
+                            <option value="3">周四</option>
+                            <option value="4">周五</option>
+                            {detail.asset_type === "crypto" && <option value="5">周六</option>}
+                            {detail.asset_type === "crypto" && <option value="6">周日</option>}
+                          </select>
+                        )}
+
+                        {row.frequency === "monthly" && (
+                          <select
+                            aria-label={`扣款日-${idx + 1}`}
+                            value={String(row.day ?? 15)}
+                            onChange={(e) => updateScheduleRow(idx, { day: Number(e.target.value) })}
+                            className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs outline-none focus:border-indigo-500"
+                          >
+                            {Array.from({ length: 28 }, (_, i) => i + 1).map((d) => (
+                              <option key={d} value={String(d)}>
+                                {d} 日 (遇周末顺延)
+                              </option>
+                            ))}
+                          </select>
+                        )}
+
+                        <div className="relative flex-1 min-w-[100px]">
+                          <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-slate-400">¥</span>
+                          <input
+                            type="number"
+                            aria-label={`定投金额-${idx + 1}`}
+                            step="10"
+                            min="0"
+                            value={row.amount}
+                            onChange={(e) =>
+                              updateScheduleRow(idx, { amount: parseFloat(e.target.value) || 0 })
+                            }
+                            placeholder="金额"
+                            className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 pl-6 pr-2.5 py-1.5 text-xs tabular-nums outline-none focus:border-indigo-500"
+                          />
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => removeScheduleRow(idx)}
+                          title="删除此条组合"
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* 外部平台（天天基金）已有定投期数与计划元数据同步 */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">外部已定投 (期)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={dcaInitialPeriods}
+                    onChange={(e) => setDcaInitialPeriods(e.target.value)}
+                    placeholder="如 22"
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-sm tabular-nums outline-none focus:border-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">外部累计投入 (¥)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="10"
+                    value={dcaInitialInvested}
+                    onChange={(e) => setDcaInitialInvested(e.target.value)}
+                    placeholder="如 220"
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-sm tabular-nums outline-none focus:border-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">定投创建日期</label>
+                  <input
+                    type="date"
+                    value={dcaStartDate}
+                    onChange={(e) => setDcaStartDate(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2.5 py-2 text-xs tabular-nums outline-none focus:border-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">定投策略</label>
+                  <select
+                    value={dcaStrategy}
+                    onChange={(e) =>
+                      setDcaStrategy(e.target.value as "normal" | "smart_ma" | "target_profit")
+                    }
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2.5 py-2 text-sm outline-none focus:border-indigo-500"
+                  >
+                    <option value="normal">普通定投</option>
+                    <option value="smart_ma">均线智能定投</option>
+                    <option value="target_profit">目标止盈定投</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* 定投暂停方式（满额 / 满期自动暂停） */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">定投暂停方式</label>
+                  <select
+                    value={dcaStopMode}
+                    onChange={(e) => setDcaStopMode(e.target.value as "none" | "amount" | "periods")}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2.5 py-2 text-sm outline-none focus:border-indigo-500"
+                  >
+                    <option value="none">持续定投（不自动暂停）</option>
+                    <option value="amount">定投满指定金额即暂停</option>
+                    <option value="periods">定投满指定期数即暂停</option>
+                  </select>
+                </div>
+                {dcaStopMode !== "none" && (
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      {dcaStopMode === "amount" ? "目标累计金额 (¥)" : "目标累计期数 (期)"}
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step={dcaStopMode === "amount" ? "50" : "1"}
+                      value={dcaStopValue}
+                      onChange={(e) => setDcaStopValue(e.target.value)}
+                      placeholder={dcaStopMode === "amount" ? "如 350" : "如 50"}
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-sm tabular-nums outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* 自动定投记账开关 */}
+              {schedules.length > 0 && (
+                <div className="rounded-xl bg-indigo-50/60 dark:bg-indigo-500/10 border border-indigo-100 dark:border-indigo-500/20 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="flex items-center gap-2 text-xs font-semibold text-indigo-900 dark:text-indigo-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={autoDcaEnabled}
+                        onChange={(e) => setAutoDcaEnabled(e.target.checked)}
+                        className="rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <CalendarClock className="w-3.5 h-3.5 text-indigo-500" />
+                      <span>开启到期自动定投记账（达满额/满期后自动暂停并推送）</span>
+                    </label>
+                    {((detail.dca_schedules && detail.dca_schedules.length > 0) || detail.dca_amount > 0) && (
+                      <button
+                        type="button"
+                        onClick={handleRunSingleDca}
+                        disabled={runningDca}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-500/30 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 cursor-pointer disabled:opacity-50"
+                      >
+                        <Play className="w-3 h-3" />
+                        {runningDca ? "记账中..." : "立即试记一笔"}
+                      </button>
+                    )}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {detail.asset_type === "otc_fund"
+                      ? "场外基金将于交易日 22:40 正式净值更新后按优惠申购费自动入账（暂停申购或超限购自动跳过）；"
+                      : detail.asset_type === "crypto"
+                      ? "加密货币将于每日 20:00 按实时折算价自动入账；"
+                      : "场内标的将于交易日 15:05 按当日收盘价自动入账；"}
+                    {detail.last_auto_dca_date ? ` 上次自动记账：${detail.last_auto_dca_date}` : " 尚未自动执行过"}
+                  </div>
+                </div>
+              )}
+
+              {/* 目标仓位与费率微调 */}
+              <div className="grid grid-cols-2 gap-3 pt-1 border-t border-slate-100 dark:border-slate-800/80">
                 <div>
                   <label className="block text-[11px] text-slate-400 mb-1">目标仓位 (%)</label>
                   <input
@@ -722,30 +1131,6 @@ export function AssetDetailDrawer({
                     onChange={(e) => setTargetWeight(e.target.value)}
                     className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-sm tabular-nums outline-none focus:border-indigo-500"
                   />
-                </div>
-                <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">每期定投 (¥)</label>
-                  <input
-                    type="number"
-                    step="100"
-                    value={dcaAmount}
-                    onChange={(e) => setDcaAmount(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-sm tabular-nums outline-none focus:border-indigo-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">定投频率</label>
-                  <select
-                    value={dcaFreq}
-                    onChange={(e) => setDcaFreq(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2.5 py-2 text-sm outline-none focus:border-indigo-500"
-                  >
-                    <option value="daily">每日定投 ({detail.asset_type === "crypto" ? "7×24每日" : "每个交易日"})</option>
-                    <option value="weekly">每周定投</option>
-                    <option value="biweekly">每两周定投</option>
-                    <option value="monthly">每月定投</option>
-                    <option value="none">不定投</option>
-                  </select>
                 </div>
                 <div>
                   <label className="block text-[11px] text-slate-400 mb-1">
@@ -761,79 +1146,6 @@ export function AssetDetailDrawer({
                 </div>
               </div>
 
-              {/* 自动定投执行日与自动记账开关 */}
-              {dcaFreq !== "none" && (
-                <div className="rounded-xl bg-indigo-50/60 dark:bg-indigo-500/10 border border-indigo-100 dark:border-indigo-500/20 p-3 space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="flex items-center gap-2 text-xs font-semibold text-indigo-900 dark:text-indigo-200 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={autoDcaEnabled}
-                        onChange={(e) => setAutoDcaEnabled(e.target.checked)}
-                        className="rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500"
-                      />
-                      <CalendarClock className="w-3.5 h-3.5 text-indigo-500" />
-                      <span>开启到期自动定投记账（自动入账并推送回执）</span>
-                    </label>
-                    {detail.dca_amount > 0 && (
-                      <button
-                        type="button"
-                        onClick={handleRunSingleDca}
-                        disabled={runningDca}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-500/30 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 cursor-pointer disabled:opacity-50"
-                      >
-                        <Play className="w-3 h-3" />
-                        {runningDca ? "记账中..." : "立即试记一笔"}
-                      </button>
-                    )}
-                  </div>
-
-                  {(dcaFreq === "weekly" || dcaFreq === "biweekly") && (
-                    <div className="flex items-center gap-2 text-xs">
-                      <span className="text-slate-500">扣款星期：</span>
-                      <select
-                        value={dcaDayOfWeek}
-                        onChange={(e) => setDcaDayOfWeek(e.target.value)}
-                        className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1 text-xs outline-none"
-                      >
-                        <option value="0">每周一</option>
-                        <option value="1">每周二</option>
-                        <option value="2">每周三</option>
-                        <option value="3">每周四</option>
-                        <option value="4">每周五</option>
-                        {detail.asset_type === "crypto" && <option value="5">每周六</option>}
-                        {detail.asset_type === "crypto" && <option value="6">每周日</option>}
-                      </select>
-                    </div>
-                  )}
-
-                  {dcaFreq === "monthly" && (
-                    <div className="flex items-center gap-2 text-xs">
-                      <span className="text-slate-500">每月扣款日：</span>
-                      <select
-                        value={dcaDayOfMonth}
-                        onChange={(e) => setDcaDayOfMonth(e.target.value)}
-                        className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1 text-xs outline-none"
-                      >
-                        {Array.from({ length: 28 }, (_, i) => i + 1).map((d) => (
-                          <option key={d} value={String(d)}>
-                            每月 {d} 日（遇周末自动顺延至周一）
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
-
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {detail.asset_type === "otc_fund"
-                      ? "场外基金将于交易日 22:40 正式净值更新后按优惠申购费自动入账（暂停申购或超限购自动跳过）；"
-                      : detail.asset_type === "crypto"
-                      ? "加密货币将于每日 20:00 按实时折算价自动入账；"
-                      : "场内标的将于交易日 15:05 按当日收盘价自动入账；"}
-                    {detail.last_auto_dca_date ? ` 上次自动记账：${detail.last_auto_dca_date}` : " 尚未自动执行过"}
-                  </div>
-                </div>
-              )}
               {detail.asset_type === "otc_fund" && (
                 <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer bg-slate-50/90 dark:bg-slate-900/60 px-3 py-2 rounded-xl border border-slate-200/70 dark:border-slate-800">
                   <input
@@ -862,7 +1174,7 @@ export function AssetDetailDrawer({
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 dark:bg-indigo-600 text-white text-xs font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer"
                 >
                   <Save className="w-3.5 h-3.5" />
-                  {saving ? "保存中..." : "保存配置"}
+                  {saving ? "保存中..." : "保存定投计划与配置"}
                 </button>
               </div>
             </div>

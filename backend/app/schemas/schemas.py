@@ -4,6 +4,12 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 
+class DcaScheduleItem(BaseModel):
+    frequency: str = Field(..., pattern="^(daily|weekly|biweekly|monthly)$")
+    day: int | None = None  # weekly/biweekly: 0..6 (周一..周日), monthly: 1..28, daily: None
+    amount: float = Field(..., gt=0)
+
+
 class AssetCreate(BaseModel):
     code: str = Field(..., min_length=1, max_length=32)
     name: str | None = None
@@ -17,6 +23,13 @@ class AssetCreate(BaseModel):
     auto_dca_enabled: bool = False
     dca_day_of_week: int | None = Field(None, ge=0, le=6)
     dca_day_of_month: int | None = Field(None, ge=1, le=28)
+    dca_schedules: list[DcaScheduleItem] | None = None
+    dca_start_date: date | None = None
+    dca_initial_periods: int = Field(0, ge=0)
+    dca_initial_invested: float = Field(0.0, ge=0.0)
+    dca_strategy: str = Field("normal", pattern="^(normal|smart_ma|target_profit)$")
+    dca_stop_mode: str = Field("none", pattern="^(none|amount|periods)$")
+    dca_stop_value: float | None = Field(None, ge=0.0)
     trade_commission_rate: float | None = None
     spread_rate: float | None = None
     notes: str | None = None
@@ -32,6 +45,13 @@ class AssetUpdate(BaseModel):
     auto_dca_enabled: bool | None = None
     dca_day_of_week: int | None = Field(None, ge=0, le=6)
     dca_day_of_month: int | None = Field(None, ge=1, le=28)
+    dca_schedules: list[DcaScheduleItem] | None = None
+    dca_start_date: date | None = None
+    dca_initial_periods: int | None = Field(None, ge=0)
+    dca_initial_invested: float | None = Field(None, ge=0.0)
+    dca_strategy: str | None = Field(None, pattern="^(normal|smart_ma|target_profit)$")
+    dca_stop_mode: str | None = Field(None, pattern="^(none|amount|periods)$")
+    dca_stop_value: float | None = Field(None, ge=0.0)
     trade_commission_rate: float | None = None
     spread_rate: float | None = None
     purchase_fee_discount: float | None = None
@@ -55,6 +75,13 @@ class AssetOut(BaseModel):
     dca_day_of_week: int | None = None
     dca_day_of_month: int | None = None
     last_auto_dca_date: date | None = None
+    dca_schedules: list[dict[str, Any]] | None = None
+    dca_start_date: date | None = None
+    dca_initial_periods: int = 0
+    dca_initial_invested: float = 0.0
+    dca_strategy: str = "normal"
+    dca_stop_mode: str = "none"
+    dca_stop_value: float | None = None
 
     current_price: float
     price_cny: float
@@ -115,6 +142,14 @@ class AssetOut(BaseModel):
     actual_weight: float = 0.0
     weight_deviation: float = 0.0
 
+    # 动态聚合定投计划进度（衔接天天基金已有期数与累计投入）
+    dca_total_periods: int = 0
+    dca_total_invested: float = 0.0
+    dca_remaining_amount: float | None = None
+    dca_remaining_periods: int | None = None
+    dca_is_completed: bool = False
+    dca_next_run: dict[str, Any] | None = None
+
     model_config = {"from_attributes": True}
 
 
@@ -146,6 +181,14 @@ class TransactionOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class RuleTargetLabel(BaseModel):
+    type: str  # "group" | "asset"
+    id: int
+    name: str
+    code: str | None = None
+    color: str | None = None
+
+
 class RebalanceRuleCreate(BaseModel):
     name: str
     rule_type: str = Field(
@@ -153,6 +196,8 @@ class RebalanceRuleCreate(BaseModel):
         pattern="^(price_target|etf_premium|daily_change|price_drop|pnl_pct|weight_deviation|fund_limit|fee_change|valuation_pe|periodic)$",
     )
     asset_id: int | None = None
+    target_asset_ids: list[int] | None = None
+    target_group_ids: list[int] | None = None
     threshold_value: float = 0.0
     threshold_min: float | None = None
     threshold_max: float | None = None
@@ -166,7 +211,13 @@ class RebalanceRuleCreate(BaseModel):
 
 class RebalanceRuleUpdate(BaseModel):
     name: str | None = None
+    rule_type: str | None = Field(
+        None,
+        pattern="^(price_target|etf_premium|daily_change|price_drop|pnl_pct|weight_deviation|fund_limit|fee_change|valuation_pe|periodic)$",
+    )
     asset_id: int | None = None
+    target_asset_ids: list[int] | None = None
+    target_group_ids: list[int] | None = None
     threshold_value: float | None = None
     threshold_min: float | None = None
     threshold_max: float | None = None
@@ -185,6 +236,9 @@ class RebalanceRuleOut(BaseModel):
     asset_id: int | None = None
     asset_name: str | None = None
     asset_code: str | None = None
+    target_asset_ids: list[int] = Field(default_factory=list)
+    target_group_ids: list[int] = Field(default_factory=list)
+    target_labels: list[RuleTargetLabel] = Field(default_factory=list)
     threshold_value: float
     threshold_min: float | None = None
     threshold_max: float | None = None
@@ -247,6 +301,7 @@ class RebalanceCalcRequest(BaseModel):
     mode: str = Field("cashflow", pattern="^(cashflow|full)$")  # cashflow=增量定投补低配 | full=存量卖高买低
     cash_amount: float = 5000.0
     min_trade_amount: float = 100.0
+    use_groups: bool = True  # 是否自动将已建投资组合内的同品种产品仓位合并计算
 
 
 class BacktestAssetItem(BaseModel):

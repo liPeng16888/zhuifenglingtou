@@ -24,11 +24,15 @@ def ensure_schema_migrations():
     table_names = set(insp.get_table_names())
     if "rebalance_rules" in table_names:
         existing = {c["name"] for c in insp.get_columns("rebalance_rules")}
+        is_pg = settings.database_url.startswith("postgres")
+        json_col_type = "JSON" if is_pg else "TEXT"
         additions = [
             ("threshold_min", "FLOAT"),
             ("threshold_max", "FLOAT"),
             ("price_unit", "VARCHAR(16)"),
             ("custom_note", "VARCHAR(255)"),
+            ("target_asset_ids", json_col_type),
+            ("target_group_ids", json_col_type),
         ]
         with engine.begin() as conn:
             for col_name, col_type in additions:
@@ -37,12 +41,21 @@ def ensure_schema_migrations():
 
     if "assets" in table_names:
         existing_asset_cols = {c["name"] for c in insp.get_columns("assets")}
+        is_pg = settings.database_url.startswith("postgres")
+        json_col_type = "JSON" if is_pg else "TEXT"
         asset_additions = [
             ("lock_purchase_fee", "BOOLEAN DEFAULT FALSE"),
             ("auto_dca_enabled", "BOOLEAN DEFAULT FALSE"),
             ("dca_day_of_week", "INTEGER"),
             ("dca_day_of_month", "INTEGER"),
             ("last_auto_dca_date", "DATE"),
+            ("dca_schedules", json_col_type),
+            ("dca_start_date", "DATE"),
+            ("dca_initial_periods", "INTEGER DEFAULT 0"),
+            ("dca_initial_invested", "FLOAT DEFAULT 0"),
+            ("dca_strategy", "VARCHAR(24) DEFAULT 'normal'"),
+            ("dca_stop_mode", "VARCHAR(20) DEFAULT 'none'"),
+            ("dca_stop_value", "FLOAT"),
         ]
         with engine.begin() as conn:
             for col_name, col_type in asset_additions:

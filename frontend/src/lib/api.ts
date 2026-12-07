@@ -154,12 +154,20 @@ export const api = {
       logs: { id: number; sync_type: string; status: string; updated_count: number; duration_ms: number; summary: string; created_at: string }[];
     }>("/api/sync/status"),
 
-  calculateRebalance: (payload: { mode: "cashflow" | "full"; cash_amount: number; min_trade_amount?: number }) =>
+  calculateRebalance: (payload: {
+    mode: "cashflow" | "full";
+    cash_amount: number;
+    min_trade_amount?: number;
+    use_groups?: boolean;
+  }) =>
     req<RebalancePlan>("/api/rebalance/calculate", { method: "POST", body: JSON.stringify(payload) }),
   executeRebalance: (payload: { items: unknown[]; note?: string }) =>
     req<{ executed: number }>("/api/rebalance/execute", { method: "POST", body: JSON.stringify(payload) }),
-  saveTargetWeights: (weights: Record<number, number>) =>
-    req<{ updated: number }>("/api/rebalance/weights", { method: "POST", body: JSON.stringify({ weights }) }),
+  saveTargetWeights: (weights: Record<number, number>, groupWeights: Record<number, number> = {}) =>
+    req<{ updated: number }>("/api/rebalance/weights", {
+      method: "POST",
+      body: JSON.stringify({ weights, group_weights: groupWeights }),
+    }),
 
   listRules: () => req<RebalanceRule[]>("/api/rules"),
   createRule: (payload: Record<string, unknown>) =>

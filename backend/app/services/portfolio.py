@@ -143,6 +143,8 @@ def enrich_assets(db: Session, assets: list[Asset] | None = None) -> list[dict[s
         total_mv += m["market_value"]
 
     enriched: list[dict[str, Any]] = []
+    from app.services.auto_dca import compute_dca_progress
+
     for a in assets:
         m = metrics_map[a.id]
         actual_weight = round(m["market_value"] / total_mv * 100.0, 2) if total_mv > 0 else 0.0
@@ -159,6 +161,7 @@ def enrich_assets(db: Session, assets: list[Asset] | None = None) -> list[dict[s
             "actual_weight": actual_weight,
             "weight_deviation": deviation,
         })
+        d.update(compute_dca_progress(a, tx_by_asset[a.id]))
         enriched.append(d)
     return enriched
 
@@ -439,18 +442,21 @@ def get_portfolio_summary(db: Session) -> dict[str, Any]:
             "value": round(total_mv, 2),
         })
 
-    # 计划每月定投总额
+    # 计划每月定投总额（优先汇总 dca_schedules 多条组合计划）
     monthly_dca_budget = 0.0
     for i in items:
-        if i["dca_amount"] > 0:
-            daily_mult = 30.0 if i["asset_type"] == "crypto" else 21.7
-            mult = {
-                "daily": daily_mult,
-                "weekly": 4.33,
-                "biweekly": 2.16,
-                "monthly": 1.0,
-            }.get(i["dca_frequency"], 0.0)
-            monthly_dca_budget += i["dca_amount"] * mult
+        if i.get("dca_is_completed"):
+            continue
+        daily_mult = 30.0 if i["asset_type"] == "crypto" else 21.7
+        mult_map = {"daily": daily_mult, "weekly": 4.33, "biweekly": 2.16, "monthly": 1.0}
+        scheds = i.get("dca_schedules")
+        if isinstance(scheds, list) and len(scheds) > 0:
+            monthly_dca_budget += sum(
+                float(s.get("amount") or 0) * mult_map.get(str(s.get("frequency") or ""), 0.0)
+                for s in scheds
+            )
+        elif i["dca_amount"] > 0:
+            monthly_dca_budget += i["dca_amount"] * mult_map.get(i["dca_frequency"], 0.0)
 
     return {
         "total_market_value": round(total_mv, 2),

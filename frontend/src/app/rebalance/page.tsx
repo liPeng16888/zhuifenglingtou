@@ -6,26 +6,34 @@ import {
   Sparkles,
   CheckCircle2,
   AlertTriangle,
-  Play,
   Plus,
-  Trash2,
   Save,
   BellRing,
+  FolderKanban,
+  Layers,
+  Pencil,
 } from "lucide-react";
 import { api } from "@/lib/api";
-import type { Asset, RebalancePlan, RebalanceRule } from "@/lib/types";
+import type {
+  Asset,
+  AssetGroup,
+  MonitorRuleType,
+  RebalancePlan,
+  RebalanceRule,
+} from "@/lib/types";
 import { ASSET_TYPE_META, fmtCNY, fmtPct } from "@/lib/format";
 import { useAppTheme } from "@/components/ThemeProvider";
-import { MONITOR_RULE_META, describeRuleCondition } from "@/components/MonitorRuleModal";
-
-const RULE_TYPE_LABELS: Record<string, string> = Object.fromEntries(
-  Object.entries(MONITOR_RULE_META).map(([k, v]) => [k, v.label])
-);
+import { MonitorRuleModal } from "@/components/MonitorRuleModal";
+import { GroupedRuleList } from "@/components/GroupedRuleList";
+import { AssetGroupModal } from "@/components/AssetGroupModal";
 
 export default function RebalancePage() {
   const { toast } = useAppTheme();
   const [assets, setAssets] = useState<Asset[]>([]);
+  const [groups, setGroups] = useState<AssetGroup[]>([]);
+  const [useGroups, setUseGroups] = useState(true);
   const [weights, setWeights] = useState<Record<number, number>>({});
+  const [groupWeights, setGroupWeights] = useState<Record<number, number>>({});
   const [mode, setMode] = useState<"cashflow" | "full">("cashflow");
   const [cashAmount, setCashAmount] = useState("5000");
   const [plan, setPlan] = useState<RebalancePlan | null>(null);
@@ -33,19 +41,30 @@ export default function RebalancePage() {
   const [savingWeights, setSavingWeights] = useState(false);
   const [executing, setExecuting] = useState(false);
   const [evaluating, setEvaluating] = useState(false);
+  const [checkingRuleId, setCheckingRuleId] = useState<number | null>(null);
 
-  // 新增规则表单
-  const [ruleName, setRuleName] = useState("");
-  const [ruleType, setRuleType] = useState<RebalanceRule["rule_type"]>("weight_deviation");
-  const [ruleThreshold, setRuleThreshold] = useState("5");
-  const [ruleCooldown, setRuleCooldown] = useState("24");
-  const [showAddRule, setShowAddRule] = useState(false);
+  // 合并同品种弹窗
+  const [groupModalOpen, setGroupModalOpen] = useState(false);
+  const [editingGroup, setEditingGroup] = useState<AssetGroup | null>(null);
+
+  // 规则新建/编辑弹窗
+  const [ruleModalOpen, setRuleModalOpen] = useState(false);
+  const [ruleModalDefaultType, setRuleModalDefaultType] = useState<MonitorRuleType | undefined>(
+    "weight_deviation"
+  );
+  const [editingRule, setEditingRule] = useState<RebalanceRule | null>(null);
 
   const loadAll = useCallback(async () => {
     try {
-      const [assetList, ruleList] = await Promise.all([api.listAssets("all", "all"), api.listRules()]);
+      const [assetList, groupList, ruleList] = await Promise.all([
+        api.listAssets("all", "all"),
+        api.listGroups(),
+        api.listRules(),
+      ]);
       setAssets(assetList);
+      setGroups(groupList);
       setRules(ruleList);
+
       const wMap: Record<number, number> = {};
       for (const a of assetList) {
         if (a.is_holding || a.target_weight > 0 || a.market_value > 0) {
@@ -53,15 +72,25 @@ export default function RebalancePage() {
         }
       }
       setWeights(wMap);
+
+      const gwMap: Record<number, number> = {};
+      for (const g of groupList) {
+        gwMap[g.id] = g.target_weight || 0;
+      }
+      setGroupWeights(gwMap);
     } catch (err: unknown) {
       toast(err instanceof Error ? err.message : "加载调仓数据失败", "error");
     }
   }, [toast]);
 
   const recalc = useCallback(
-    async (m: "cashflow" | "full", cash: number) => {
+    async (m: "cashflow" | "full", cash: number, mergeGroups: boolean) => {
       try {
-        const res = await api.calculateRebalance({ mode: m, cash_amount: cash });
+        const res = await api.calculateRebalance({
+          mode: m,
+          cash_amount: cash,
+          use_groups: mergeGroups,
+        });
         setPlan(res);
       } catch (err: unknown) {
         toast(err instanceof Error ? err.message : "测算调仓方案失败", "error");
@@ -75,21 +104,62 @@ export default function RebalancePage() {
   }, [loadAll]);
 
   useEffect(() => {
-    recalc(mode, parseFloat(cashAmount) || 0);
-  }, [mode, cashAmount, assets.length, recalc]);
+    recalc(mode, parseFloat(cashAmount) || 0, useGroups);
+  }, [mode, cashAmount, useGroups, assets.length, groups.length, recalc]);
 
-  const weightSum = useMemo(
-    () => Object.values(weights).reduce((acc, v) => acc + (Number(v) || 0), 0),
-    [weights]
+  // 已被合并品种纳管的资产 ID（用于合并模式下隐藏重复单品、汇总计算权重）
+  const groupedAssetIds = useMemo(() => {
+    const s = new Set<number>();
+    if (useGroups && groups.length > 0) {
+      for (const g of groups) {
+        for (const id of g.asset_ids || []) s.add(id);
+      }
+    }
+    return s;
+  }, [groups, useGroups]);
+
+  const visibleGroups = useMemo(() => {
+    if (!useGroups) return [];
+    return groups.filter((g) => g.member_count > 0 && (g.market_value > 0 || g.target_weight > 0));
+  }, [groups, useGroups]);
+
+  const plannedAssets = useMemo(
+    () =>
+      assets.filter(
+        (a) =>
+          !groupedAssetIds.has(a.id) &&
+          (a.is_holding || a.target_weight > 0 || a.market_value > 0)
+      ),
+    [assets, groupedAssetIds]
   );
+
+  const totalPortfolioMv = useMemo(() => {
+    const groupMv = visibleGroups.reduce((acc, g) => acc + (g.market_value || 0), 0);
+    const singleMv = plannedAssets.reduce((acc, a) => acc + (a.market_value || 0), 0);
+    return groupMv + singleMv;
+  }, [visibleGroups, plannedAssets]);
+
+  const weightSum = useMemo(() => {
+    const gSum = visibleGroups.reduce((acc, g) => acc + (Number(groupWeights[g.id]) || 0), 0);
+    const aSum = plannedAssets.reduce((acc, a) => acc + (Number(weights[a.id]) || 0), 0);
+    return gSum + aSum;
+  }, [visibleGroups, plannedAssets, groupWeights, weights]);
 
   const handleSaveWeights = async () => {
     setSavingWeights(true);
     try {
-      await api.saveTargetWeights(weights);
-      toast("目标权重已保存并重新测算调仓方案", "success");
+      const assetWeightsPayload: Record<number, number> = {};
+      for (const a of plannedAssets) {
+        assetWeightsPayload[a.id] = Number(weights[a.id]) || 0;
+      }
+      const groupWeightsPayload: Record<number, number> = {};
+      for (const g of visibleGroups) {
+        groupWeightsPayload[g.id] = Number(groupWeights[g.id]) || 0;
+      }
+      await api.saveTargetWeights(assetWeightsPayload, groupWeightsPayload);
+      toast("目标配比已保存并重新测算调仓方案", "success");
       await loadAll();
-      await recalc(mode, parseFloat(cashAmount) || 0);
+      await recalc(mode, parseFloat(cashAmount) || 0, useGroups);
     } catch (err: unknown) {
       toast(err instanceof Error ? err.message : "保存权重失败", "error");
     } finally {
@@ -104,7 +174,15 @@ export default function RebalancePage() {
       toast("当前无需执行的调仓操作", "info");
       return;
     }
-    if (!window.confirm(`确定将这 ${actionable.length} 笔调仓建议一键记入交易流水吗？`)) return;
+    const groupHints = actionable
+      .filter((a) => a.item_type === "group" && a.recommended_member_name)
+      .map((a) => `· ${a.name} → 记入 ${a.recommended_member_name}`)
+      .join("\n");
+    const confirmText = groupHints
+      ? `确定将这 ${actionable.length} 笔调仓建议一键记入交易流水吗？\n\n其中合并品种将自动记入推荐标的：\n${groupHints}`
+      : `确定将这 ${actionable.length} 笔调仓建议一键记入交易流水吗？`;
+    if (!window.confirm(confirmText)) return;
+
     setExecuting(true);
     try {
       const res = await api.executeRebalance({
@@ -144,23 +222,21 @@ export default function RebalancePage() {
     }
   };
 
-  const handleAddRule = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleEvaluateOne = async (ruleId: number) => {
+    setCheckingRuleId(ruleId);
     try {
-      await api.createRule({
-        name: ruleName.trim() || `${RULE_TYPE_LABELS[ruleType]} 提醒`,
-        rule_type: ruleType,
-        threshold_value: parseFloat(ruleThreshold) || 5,
-        compare_mode: ruleType === "weight_deviation" ? "abs_deviation" : ruleType === "etf_premium" ? "gt" : "lt",
-        cooldown_hours: parseInt(ruleCooldown, 10) || 24,
-        enabled: true,
-      });
-      toast("新规则已添加", "success");
-      setRuleName("");
-      setShowAddRule(false);
+      const res = await api.evaluateRules(true, ruleId);
+      toast(
+        res.triggered_count > 0
+          ? "该规则已满足条件，已触发告警并尝试推送至 Webhook"
+          : "当前市场数据尚未达到该规则的触发阈值",
+        res.triggered_count > 0 ? "success" : "info"
+      );
       await loadAll();
     } catch (err: unknown) {
-      toast(err instanceof Error ? err.message : "添加规则失败", "error");
+      toast(err instanceof Error ? err.message : "检测失败", "error");
+    } finally {
+      setCheckingRuleId(null);
     }
   };
 
@@ -183,7 +259,17 @@ export default function RebalancePage() {
     }
   };
 
-  const plannedAssets = assets.filter((a) => a.is_holding || a.target_weight > 0 || a.market_value > 0);
+  const openCreateRule = (rt?: MonitorRuleType) => {
+    setEditingRule(null);
+    setRuleModalDefaultType(rt || "weight_deviation");
+    setRuleModalOpen(true);
+  };
+
+  const openEditRule = (r: RebalanceRule) => {
+    setEditingRule(r);
+    setRuleModalDefaultType(r.rule_type);
+    setRuleModalOpen(true);
+  };
 
   return (
     <div className="space-y-6">
@@ -193,7 +279,7 @@ export default function RebalancePage() {
             智能调仓与规则引擎
           </h1>
           <p className="text-xs text-slate-500 mt-1">
-            根据预设的目标配置自动计算调仓买卖方案，并在触发偏离、高溢价或限购规则时实时推送提醒
+            支持将同品种的多只限购基金合并计算仓位偏离，并为不同波动特征的产品定制差异化调仓与风控规则
           </p>
         </div>
         <button
@@ -206,20 +292,22 @@ export default function RebalancePage() {
         </button>
       </div>
 
-      {/* 上半部分：目标权重编辑 + 调仓方案测算 */}
+      {/* 上半部分：目标权重编辑（支持合并同品种） + 调仓方案测算 */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-        {/* 目标配置规划 */}
+        {/* 左侧：目标资产配比规划 */}
         <div className="xl:col-span-5 glass-card rounded-3xl p-5 space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-start justify-between gap-2">
             <div>
               <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                 <Scale className="w-4 h-4 text-indigo-500" />
                 目标资产配比规划
               </h2>
-              <p className="text-[11px] text-slate-400 mt-0.5">调整目标权重，系统自动核算偏离度</p>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                同品种基金可合并为一个整体仓位，按仓位相加计算偏离
+              </p>
             </div>
             <span
-              className={`px-2.5 py-1 rounded-full text-xs font-bold tabular-nums ${
+              className={`px-2.5 py-1 rounded-full text-xs font-bold tabular-nums shrink-0 ${
                 Math.abs(weightSum - 100) < 0.1
                   ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300"
                   : "bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"
@@ -229,10 +317,133 @@ export default function RebalancePage() {
             </span>
           </div>
 
-          <div className="space-y-3">
+          {/* 合并同品种工具条 */}
+          <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-2xl bg-indigo-50/60 dark:bg-indigo-500/10 border border-indigo-100/80 dark:border-indigo-500/20">
+            <label className="inline-flex items-center gap-2 text-xs font-semibold text-indigo-900 dark:text-indigo-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={useGroups}
+                onChange={(e) => setUseGroups(e.target.checked)}
+                className="rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500"
+              />
+              <Layers className="w-3.5 h-3.5 text-indigo-500" />
+              <span>合并同品种仓位计算</span>
+              {groups.length > 0 && (
+                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300">
+                  {groups.length} 组
+                </span>
+              )}
+            </label>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingGroup(null);
+                setGroupModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-semibold bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-500/30 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100/60 dark:hover:bg-indigo-500/20 cursor-pointer"
+            >
+              <FolderKanban className="w-3 h-3" />
+              + 合并同品种
+            </button>
+          </div>
+
+          <div className="space-y-2.5">
+            {/* 合并品种卡片 */}
+            {visibleGroups.map((g) => {
+              const wVal = groupWeights[g.id] ?? 0;
+              const actualW = totalPortfolioMv > 0 ? (g.market_value / totalPortfolioMv) * 100 : g.actual_weight;
+              const dev = actualW - wVal;
+              return (
+                <div
+                  key={`grp-${g.id}`}
+                  className="p-3 rounded-2xl bg-indigo-50/40 dark:bg-indigo-500/10 border border-indigo-200/70 dark:border-indigo-500/25 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex items-center gap-2">
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: g.color || "#4F46E5" }}
+                      />
+                      <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-indigo-100 dark:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300 shrink-0">
+                        合并 {g.member_count} 只
+                      </span>
+                      <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                        {g.name}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingGroup(g);
+                          setGroupModalOpen(true);
+                        }}
+                        className="p-1 rounded-md text-slate-400 hover:text-indigo-600 cursor-pointer shrink-0"
+                        title="编辑此合并品种包含的产品"
+                      >
+                        <Pencil className="w-3 h-3" />
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <input
+                        type="number"
+                        step="1"
+                        min="0"
+                        max="100"
+                        aria-label={`${g.name}目标仓位`}
+                        value={wVal}
+                        onChange={(e) =>
+                          setGroupWeights((prev) => ({
+                            ...prev,
+                            [g.id]: parseFloat(e.target.value) || 0,
+                          }))
+                        }
+                        className="w-16 text-right rounded-lg border border-indigo-200 dark:border-indigo-500/40 bg-white dark:bg-slate-950 px-2 py-1 text-xs font-bold tabular-nums outline-none focus:border-indigo-500"
+                      />
+                      <span className="text-xs text-slate-400">%</span>
+                    </div>
+                  </div>
+
+                  {/* 成员仓位相加明细 */}
+                  <div className="flex flex-wrap gap-1">
+                    {g.members.map((m) => {
+                      const mw = totalPortfolioMv > 0 ? (m.market_value / totalPortfolioMv) * 100 : 0;
+                      return (
+                        <span
+                          key={m.id}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] bg-white/85 dark:bg-slate-900/80 border border-indigo-100 dark:border-slate-800 text-slate-600 dark:text-slate-300 tabular-nums"
+                        >
+                          <span className="max-w-[130px] truncate">{m.name}</span>
+                          <span className="text-indigo-600 dark:text-indigo-300 font-semibold">
+                            {mw.toFixed(1)}%
+                          </span>
+                        </span>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                    <span>
+                      合并实际：<strong className="text-slate-800 dark:text-slate-200">{actualW.toFixed(1)}%</strong> ({fmtCNY(g.market_value, 0)})
+                    </span>
+                    <span
+                      className={
+                        Math.abs(dev) >= 5
+                          ? "text-amber-600 dark:text-amber-400 font-semibold"
+                          : ""
+                      }
+                    >
+                      偏离 {fmtPct(dev, true, 1)}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+
+            {/* 独立单品卡片 */}
             {plannedAssets.map((a) => {
               const meta = ASSET_TYPE_META[a.asset_type];
               const wVal = weights[a.id] ?? 0;
+              const actualW = totalPortfolioMv > 0 ? (a.market_value / totalPortfolioMv) * 100 : a.actual_weight;
+              const dev = actualW - wVal;
               return (
                 <div
                   key={a.id}
@@ -240,7 +451,7 @@ export default function RebalancePage() {
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0 flex items-center gap-2">
-                      <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-semibold ${meta.bg}`}>
+                      <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-semibold shrink-0 ${meta.bg}`}>
                         {meta.short}
                       </span>
                       <span className="text-xs font-semibold truncate">{a.name}</span>
@@ -261,15 +472,15 @@ export default function RebalancePage() {
                     </div>
                   </div>
                   <div className="flex items-center justify-between text-[11px] text-slate-400 tabular-nums">
-                    <span>当前实际：{a.actual_weight.toFixed(1)}% ({fmtCNY(a.market_value, 0)})</span>
+                    <span>当前实际：{actualW.toFixed(1)}% ({fmtCNY(a.market_value, 0)})</span>
                     <span
                       className={
-                        Math.abs(a.actual_weight - wVal) >= 5
+                        Math.abs(dev) >= 5
                           ? "text-amber-600 dark:text-amber-400 font-semibold"
                           : ""
                       }
                     >
-                      偏离 {fmtPct(a.actual_weight - wVal, true, 1)}
+                      偏离 {fmtPct(dev, true, 1)}
                     </span>
                   </div>
                 </div>
@@ -287,7 +498,7 @@ export default function RebalancePage() {
           </button>
         </div>
 
-        {/* 调仓执行方案测算器 */}
+        {/* 右侧：调仓执行方案测算器 */}
         <div className="xl:col-span-7 glass-card rounded-3xl p-5 flex flex-col justify-between gap-4">
           <div className="space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -297,7 +508,9 @@ export default function RebalancePage() {
                   调仓建议单测算
                 </h2>
                 <p className="text-[11px] text-slate-400 mt-0.5">
-                  自动考虑基金单日限购额度、场内溢价风险与交易手续费
+                  {plan?.use_groups
+                    ? "已按合并品种汇总仓位计算偏离，并自动推荐组内最优执行基金"
+                    : "自动考虑基金单日限购额度、场内溢价风险与交易手续费"}
                 </p>
               </div>
               <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-2xl w-fit shrink-0">
@@ -358,7 +571,7 @@ export default function RebalancePage() {
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-slate-100 dark:border-slate-800 text-[11px] text-slate-400 whitespace-nowrap">
-                    <th className="pb-2.5 pr-2">标的</th>
+                    <th className="pb-2.5 pr-2">标的 / 合并品种</th>
                     <th className="pb-2.5 px-2 text-right">当前 → 目标</th>
                     <th className="pb-2.5 px-2 text-center">建议动作</th>
                     <th className="pb-2.5 px-2 text-right">调仓金额 / 预估费</th>
@@ -366,52 +579,82 @@ export default function RebalancePage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100/80 dark:divide-slate-800/70">
-                  {(plan?.actions || []).map((act) => (
-                    <tr key={act.asset_id}>
-                      <td className="py-3 pr-2">
-                        <div className="font-semibold text-slate-800 dark:text-slate-100">{act.name}</div>
-                        <div className="text-[11px] text-slate-400 font-mono">{act.code}</div>
-                        {act.risk_note && (
-                          <div className="text-[10px] text-rose-500 mt-0.5">{act.risk_note}</div>
-                        )}
-                      </td>
-                      <td className="py-3 px-2 text-right tabular-nums whitespace-nowrap">
-                        <span>{act.current_weight.toFixed(1)}%</span>
-                        <span className="text-slate-400 mx-1">→</span>
-                        <span className="font-semibold">{act.target_weight.toFixed(1)}%</span>
-                      </td>
-                      <td className="py-3 px-2 text-center whitespace-nowrap">
-                        {act.action === "buy" && (
-                          <span className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
-                            买入补配
-                          </span>
-                        )}
-                        {act.action === "sell" && (
-                          <span className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
-                            卖出止盈
-                          </span>
-                        )}
-                        {act.action === "hold" && (
-                          <span className="inline-block px-2.5 py-0.5 rounded-full text-[11px] bg-slate-100 text-slate-500 dark:bg-slate-800">
-                            持有不动
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-3 px-2 text-right tabular-nums">
-                        <div className="font-bold text-slate-900 dark:text-white">
-                          {act.trade_amount > 0 ? fmtCNY(act.trade_amount) : "--"}
-                        </div>
-                        {act.trade_amount > 0 && (
-                          <div className="text-[10px] text-slate-400">
-                            约 {act.estimated_shares.toFixed(2)} 份 · 费 {fmtCNY(act.estimated_fee)}
+                  {(plan?.actions || []).map((act) => {
+                    const isGroup = act.item_type === "group";
+                    return (
+                      <tr key={isGroup ? `g-${act.group_id}` : `a-${act.asset_id}`}>
+                        <td className="py-3 pr-2">
+                          <div className="flex items-center gap-1.5">
+                            {isGroup && (
+                              <span
+                                className="w-2 h-2 rounded-full shrink-0"
+                                style={{ backgroundColor: act.color || "#4F46E5" }}
+                              />
+                            )}
+                            <span className="font-semibold text-slate-800 dark:text-slate-100">
+                              {act.name}
+                            </span>
+                            {isGroup && (
+                              <span className="px-1.5 py-0.2 rounded text-[10px] font-semibold bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-300">
+                                {act.code}
+                              </span>
+                            )}
                           </div>
-                        )}
-                      </td>
-                      <td className="py-3 pl-2 text-right font-semibold tabular-nums text-indigo-600 dark:text-indigo-400">
-                        {act.post_weight.toFixed(1)}%
-                      </td>
-                    </tr>
-                  ))}
+                          {!isGroup && (
+                            <div className="text-[11px] text-slate-400 font-mono">{act.code}</div>
+                          )}
+                          {isGroup && act.members && act.members.length > 0 && (
+                            <div className="text-[10px] text-slate-400 mt-0.5">
+                              {act.members.map((m) => `${m.name} ${m.actual_weight.toFixed(1)}%`).join(" + ")}
+                            </div>
+                          )}
+                          {isGroup && act.action !== "hold" && act.recommended_member_name && (
+                            <div className="text-[10px] text-indigo-600 dark:text-indigo-300 mt-0.5">
+                              推荐执行：{act.recommended_member_name}
+                            </div>
+                          )}
+                          {act.risk_note && (
+                            <div className="text-[10px] text-rose-500 mt-0.5">{act.risk_note}</div>
+                          )}
+                        </td>
+                        <td className="py-3 px-2 text-right tabular-nums whitespace-nowrap">
+                          <span>{act.current_weight.toFixed(1)}%</span>
+                          <span className="text-slate-400 mx-1">→</span>
+                          <span className="font-semibold">{act.target_weight.toFixed(1)}%</span>
+                        </td>
+                        <td className="py-3 px-2 text-center whitespace-nowrap">
+                          {act.action === "buy" && (
+                            <span className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                              买入补配
+                            </span>
+                          )}
+                          {act.action === "sell" && (
+                            <span className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+                              卖出止盈
+                            </span>
+                          )}
+                          {act.action === "hold" && (
+                            <span className="inline-block px-2.5 py-0.5 rounded-full text-[11px] bg-slate-100 text-slate-500 dark:bg-slate-800">
+                              持有不动
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-2 text-right tabular-nums">
+                          <div className="font-bold text-slate-900 dark:text-white">
+                            {act.trade_amount > 0 ? fmtCNY(act.trade_amount) : "--"}
+                          </div>
+                          {act.trade_amount > 0 && (
+                            <div className="text-[10px] text-slate-400">
+                              约 {act.estimated_shares.toFixed(2)} 份 · 费 {fmtCNY(act.estimated_fee)}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 pl-2 text-right font-semibold tabular-nums text-indigo-600 dark:text-indigo-400">
+                          {act.post_weight.toFixed(1)}%
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -434,112 +677,65 @@ export default function RebalancePage() {
         </div>
       </div>
 
-      {/* 下半部分：自动化调仓与风控规则引擎 */}
+      {/* 下半部分：按大类分组展示的调仓与监控提醒规则（仅展示已创建的分类） */}
       <div className="glass-card rounded-3xl p-5 space-y-4">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white">调仓与监控提醒规则</h2>
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+              调仓与监控提醒规则（共 {rules.length} 条）
+            </h2>
             <p className="text-[11px] text-slate-400 mt-0.5">
-              每日多轮行情同步后自动执行规则扫描，触发后即时推送至你配置的飞书 / 钉钉 / 企业微信机器人
+              按规则大类自动归组展示（仅显示已创建规则的分类）；支持按单个产品、多个产品或合并品种分别定制阈值
             </p>
           </div>
           <button
-            onClick={() => setShowAddRule((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 dark:bg-indigo-600 text-white cursor-pointer"
+            onClick={() => openCreateRule("weight_deviation")}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 dark:bg-indigo-600 text-white cursor-pointer w-fit"
           >
             <Plus className="w-3.5 h-3.5" />
             新增规则
           </button>
         </div>
 
-        {showAddRule && (
-          <form
-            onSubmit={handleAddRule}
-            className="grid grid-cols-1 sm:grid-cols-5 gap-3 p-4 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800"
-          >
-            <input
-              type="text"
-              placeholder="规则名称（如 偏离超5%）"
-              value={ruleName}
-              onChange={(e) => setRuleName(e.target.value)}
-              className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs outline-none focus:border-indigo-500"
-            />
-            <select
-              value={ruleType}
-              onChange={(e) => setRuleType(e.target.value as RebalanceRule["rule_type"])}
-              className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs outline-none"
-            >
-              {Object.entries(RULE_TYPE_LABELS).map(([k, v]) => (
-                <option key={k} value={k}>
-                  {v}
-                </option>
-              ))}
-            </select>
-            <input
-              type="number"
-              step="0.5"
-              value={ruleThreshold}
-              onChange={(e) => setRuleThreshold(e.target.value)}
-              placeholder="触发阈值 (% 或 元)"
-              className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs tabular-nums outline-none"
-            />
-            <input
-              type="number"
-              min="1"
-              value={ruleCooldown}
-              onChange={(e) => setRuleCooldown(e.target.value)}
-              placeholder="冷却小时 (24)"
-              className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs tabular-nums outline-none"
-            />
-            <button
-              type="submit"
-              className="inline-flex items-center justify-center gap-1 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
-            >
-              <Play className="w-3.5 h-3.5" />
-              保存启用
-            </button>
-          </form>
-        )}
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {rules.map((r) => (
-            <div
-              key={r.id}
-              className="p-4 rounded-2xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/50 flex items-center justify-between gap-3"
-            >
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-bold text-slate-900 dark:text-white truncate">{r.name}</span>
-                  <span className="px-2 py-0.5 rounded-md text-[10px] font-medium bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
-                    {RULE_TYPE_LABELS[r.rule_type] || r.rule_type}
-                  </span>
-                </div>
-                <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
-                  {describeRuleCondition(r)} · 冷却 {r.cooldown_hours}h · 范围：{r.asset_name || "全组合"}
-                </div>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  onClick={() => toggleRule(r)}
-                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer transition-colors ${
-                    r.enabled
-                      ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300"
-                      : "bg-slate-200 text-slate-500 dark:bg-slate-800"
-                  }`}
-                >
-                  {r.enabled ? "已启用" : "已暂停"}
-                </button>
-                <button
-                  onClick={() => removeRule(r.id)}
-                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
+        <GroupedRuleList
+          rules={rules}
+          checkingRuleId={checkingRuleId}
+          onEvaluateOne={handleEvaluateOne}
+          onToggleRule={toggleRule}
+          onDeleteRule={removeRule}
+          onEditRule={openEditRule}
+          onQuickAddCategory={openCreateRule}
+        />
       </div>
+
+      {/* 合并同品种弹窗 */}
+      <AssetGroupModal
+        open={groupModalOpen}
+        onClose={() => {
+          setGroupModalOpen(false);
+          setEditingGroup(null);
+        }}
+        assets={assets}
+        editingGroup={editingGroup}
+        onSaved={() => {
+          setUseGroups(true);
+          loadAll();
+        }}
+      />
+
+      {/* 规则新建 / 编辑弹窗 */}
+      <MonitorRuleModal
+        open={ruleModalOpen}
+        onClose={() => {
+          setRuleModalOpen(false);
+          setEditingRule(null);
+        }}
+        assets={assets}
+        groups={groups}
+        defaultRuleType={ruleModalDefaultType}
+        editingRule={editingRule}
+        onCreated={loadAll}
+      />
     </div>
   );
 }

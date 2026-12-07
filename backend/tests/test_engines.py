@@ -428,3 +428,163 @@ def test_auth_token_sha256_and_bruteforce_lock(monkeypatch):
     r_status = client.get("/api/auth/status", headers={"Authorization": f"Bearer {tok}"})
     assert r_status.status_code == 200
     assert r_status.json()["authenticated"] is True
+
+
+def test_combo_dca_schedules_initial_periods_and_auto_pause(monkeypatch):
+    from app.models.models import WebhookChannel
+    from app.services import auto_dca as ad
+
+    db = _make_memory_db()
+    sent = []
+    monkeypatch.setattr(ad, "_dispatch_to_webhooks", lambda _db, t, m, s: (sent.append((t, m)) or "sent", "OK"))
+
+    # 还原用户天天基金截图场景：每日(交易日) ¥10 + 每周一额外 ¥15，已定投 22 期 / ¥220，定投满 ¥250 即暂停
+    qdii = Asset(
+        code="019172",
+        name="摩根纳斯达克100指数(QDII)人民币A",
+        asset_type="otc_fund",
+        current_price=1.6068,
+        price_cny=1.6068,
+        purchase_fee_discount=0.15,
+        dca_schedules=[
+            {"frequency": "daily", "day": None, "amount": 10.0},
+            {"frequency": "weekly", "day": 0, "amount": 15.0},  # 周一额外加投 15 -> 周一合计 25
+        ],
+        dca_start_date=date(2026, 11, 3),
+        dca_initial_periods=22,
+        dca_initial_invested=220.0,
+        dca_strategy="normal",
+        dca_stop_mode="amount",
+        dca_stop_value=250.0,
+        auto_dca_enabled=True,
+    )
+    db.add(qdii)
+    db.add(WebhookChannel(name="定投回执群", channel_type="feishu", webhook_url="https://example.com/hook", enabled=True))
+    db.commit()
+
+    # 1. 检查进度推算（从周日 2026-12-06 推算下次扣款 -> 周一 2026-12-07 合计 ¥25）
+    prog0 = ad.compute_dca_progress(qdii, [], today=date(2026, 12, 6))
+    assert prog0["dca_total_periods"] == 22
+    assert prog0["dca_total_invested"] == 220.0
+    assert prog0["dca_remaining_amount"] == 30.0
+    assert prog0["dca_is_completed"] is False
+    assert prog0["dca_next_run"]["date"] == "2026-12-07"
+    assert prog0["dca_next_run"]["weekday"] == "周一"
+    assert prog0["dca_next_run"]["amount"] == 25.0
+
+    # 2. 周一 2026-12-07 自动执行：组合合计 ¥25（剩余 ¥5，未满额）
+    r1 = ad.execute_auto_dca(db, target_date=date(2026, 12, 7), notify_webhook=True)
+    assert r1["recorded_count"] == 1
+    assert r1["recorded"][0]["amount"] == 25.0
+    db.refresh(qdii)
+    assert qdii.auto_dca_enabled is True
+
+    # 3. 周二 2026-12-08 自动执行：原计划 ¥10，但剩余仅 ¥5 -> 自动截断至 ¥5 扣款并自动暂停计划！
+    r2 = ad.execute_auto_dca(db, target_date=date(2026, 12, 8), notify_webhook=True)
+    assert r2["recorded_count"] == 1
+    assert r2["recorded"][0]["amount"] == 5.0
+    db.refresh(qdii)
+    assert qdii.auto_dca_enabled is False
+
+    txs = db.query(Transaction).filter(Transaction.asset_id == qdii.id).all()
+    prog_done = ad.compute_dca_progress(qdii, txs, today=date(2026, 12, 8))
+    assert prog_done["dca_total_periods"] == 24
+    assert prog_done["dca_total_invested"] == 250.0
+    assert prog_done["dca_remaining_amount"] == 0.0
+    assert prog_done["dca_is_completed"] is True
+    assert prog_done["dca_next_run"] is None
+    assert any("已达成目标自动暂停" in m[1] for m in sent)
+
+
+def test_merged_group_rebalance_and_multi_target_rules(monkeypatch):
+    from app.models.models import AssetGroup, AssetGroupMember, WebhookChannel
+    from app.services import rebalance as rb
+
+    db = _make_memory_db()
+    sent = []
+    monkeypatch.setattr(rb, "send_webhook_message", lambda ch, t, c: (sent.append((t, c)) or True, "OK"))
+
+    # 两只纳指基金 + 黄金 + 高波动 BTC / ETH
+    ndq1 = Asset(
+        code="016452", name="南方纳斯达克100", asset_type="otc_fund",
+        current_price=2.0, price_cny=2.0, daily_limit_amount=10.0, target_weight=0.0,
+    )
+    ndq2 = Asset(
+        code="019172", name="摩根纳斯达克100", asset_type="otc_fund",
+        current_price=2.0, price_cny=2.0, daily_limit_amount=1000.0, target_weight=0.0,
+    )
+    gold = Asset(
+        code="518880", name="华安黄金ETF", asset_type="gold",
+        current_price=5.0, price_cny=5.0, target_weight=30.0,
+    )
+    btc = Asset(
+        code="BTC", name="比特币", asset_type="crypto",
+        current_price=50000.0, price_cny=350000.0, target_weight=20.0,
+    )
+    eth = Asset(
+        code="ETH", name="以太坊", asset_type="crypto",
+        current_price=3000.0, price_cny=21000.0, target_weight=10.0,
+    )
+    db.add_all([ndq1, ndq2, gold, btc, eth])
+    db.flush()
+
+    # 总市值 = 10000: ndq1=2500 (25%) + ndq2=1500 (15%) => 合并纳指=4000 (40%, 目标40% -> 偏离0%)
+    # gold=2500 (25%, 目标30% -> 偏离-5%)
+    # btc=2600 (26%, 目标20% -> 偏离+6%)
+    # eth=900 (9%, 目标10% -> 偏离-1%)
+    db.add_all([
+        Transaction(asset_id=ndq1.id, tx_type="buy", tx_date=datetime(2026, 1, 1), shares=1250, price=1.6, amount=2000, fee=0),  # mv=2500, cost=2000
+        Transaction(asset_id=ndq2.id, tx_type="buy", tx_date=datetime(2026, 1, 1), shares=750, price=1.6, amount=1200, fee=0),   # mv=1500, cost=1200 -> 组收益 +25%
+        Transaction(asset_id=gold.id, tx_type="buy", tx_date=datetime(2026, 1, 1), shares=500, price=5.0, amount=2500, fee=0),
+        Transaction(asset_id=btc.id, tx_type="buy", tx_date=datetime(2026, 1, 1), shares=2600 / 350000, price=350000, amount=2600, fee=0),
+        Transaction(asset_id=eth.id, tx_type="buy", tx_date=datetime(2026, 1, 1), shares=900 / 21000, price=21000, amount=900, fee=0),
+    ])
+
+    ndq_group = AssetGroup(name="纳斯达克100组合", color="#4F46E5", target_weight=40.0)
+    db.add(ndq_group)
+    db.flush()
+    db.add_all([
+        AssetGroupMember(group_id=ndq_group.id, asset_id=ndq1.id),
+        AssetGroupMember(group_id=ndq_group.id, asset_id=ndq2.id),
+    ])
+    db.add(WebhookChannel(name="飞书调仓群", channel_type="feishu", webhook_url="https://example.com/hook", enabled=True))
+    db.commit()
+
+    # 1. 合并同品种调仓测算：两只纳指合并为 1 行，当前占比 25% + 15% = 40%
+    plan = rb.calculate_rebalance_plan(db, mode="cashflow", cash_amount=2000.0, use_groups=True)
+    assert plan["use_groups"] is True
+    assert len(plan["actions"]) == 4  # 1 组合 + 3 独立单品（不再重复列出 ndq1 / ndq2）
+    grp_act = next(a for a in plan["actions"] if a["item_type"] == "group")
+    assert grp_act["name"] == "纳斯达克100组合"
+    assert abs(grp_act["current_weight"] - 40.0) < 0.1
+    assert abs(grp_act["target_weight"] - 40.0) < 0.1
+    assert len(grp_act["members"]) == 2
+    # 买入推荐应自动优先限额更高的摩根纳斯达克100（1000 > 10）
+    assert grp_act["asset_id"] == ndq2.id
+
+    # 2. 按不同波动特征创建差异化规则：
+    # 规则A：高波动加密组 [BTC, ETH] 允许偏离 ±10%（BTC当前+6%，不应触发）
+    # 规则B：低波动黄金 [Gold] 偏离 ±4% 即提醒（Gold当前-5%，应触发）
+    # 规则C：合并品种 [纳斯达克100组合] 整体收益率 >= +20% 止盈（组总浮盈+25%，应触发）
+    db.add_all([
+        RebalanceRule(
+            name="加密高波动宽幅偏离", rule_type="weight_deviation",
+            target_asset_ids=[btc.id, eth.id], compare_mode="abs_deviation", threshold_value=10.0, enabled=True,
+        ),
+        RebalanceRule(
+            name="黄金低波动窄幅偏离", rule_type="weight_deviation",
+            target_asset_ids=[gold.id], compare_mode="abs_deviation", threshold_value=4.0, enabled=True,
+        ),
+        RebalanceRule(
+            name="纳指组合止盈20%", rule_type="pnl_pct",
+            target_group_ids=[ndq_group.id], compare_mode="gte", threshold_value=20.0, enabled=True,
+        ),
+    ])
+    db.commit()
+
+    alerts = rb.evaluate_rebalance_rules(db, force_check=True)
+    titles = [a["title"] for a in alerts]
+    assert len(alerts) == 2
+    assert any("黄金低波动窄幅偏离" in t for t in titles)
+    assert any("纳指组合止盈20%" in t for t in titles)
+    assert not any("加密高波动宽幅偏离" in t for t in titles)

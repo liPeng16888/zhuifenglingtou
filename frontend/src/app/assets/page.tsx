@@ -369,6 +369,11 @@ export default function AssetsPage() {
                           自动定投
                         </span>
                       )}
+                      {(a.dca_total_periods ?? 0) > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-md text-[10px] font-medium bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300 tabular-nums">
+                          已投 {a.dca_total_periods} 期
+                        </span>
+                      )}
                       {!a.is_holding && a.market_value === 0 && (
                         <span className="px-1.5 py-0.5 rounded-md text-[10px] bg-slate-100 dark:bg-slate-800 text-slate-500">
                           仅关注
