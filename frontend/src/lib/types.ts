@@ -94,6 +94,9 @@ export interface Asset {
   avg_cost: number;
   cost_basis: number;
   market_value: number;
+  confirmed_market_value?: number;
+  pending_amount?: number;
+  pending_count?: number;
   unrealized_pnl: number;
   unrealized_pnl_pct: number;
   daily_pnl: number;
@@ -235,6 +238,8 @@ export interface TransactionItem {
   price: number;
   amount: number;
   fee: number;
+  status?: "confirmed" | "pending";
+  confirm_nav_date?: string | null;
   note?: string | null;
 }
 

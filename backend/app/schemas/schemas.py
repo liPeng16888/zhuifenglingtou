@@ -136,6 +136,9 @@ class AssetOut(BaseModel):
     avg_cost: float = 0.0
     cost_basis: float = 0.0
     market_value: float = 0.0
+    confirmed_market_value: float = 0.0
+    pending_amount: float = 0.0
+    pending_count: int = 0
     unrealized_pnl: float = 0.0
     unrealized_pnl_pct: float = 0.0
     daily_pnl: float = 0.0
@@ -161,6 +164,8 @@ class TransactionCreate(BaseModel):
     price: float | None = None
     amount: float = Field(..., gt=0)
     fee: float = 0.0
+    status: str = Field("confirmed", pattern="^(confirmed|pending)$")
+    confirm_nav_date: date | None = None
     note: str | None = None
 
 
@@ -176,6 +181,8 @@ class TransactionOut(BaseModel):
     price: float
     amount: float
     fee: float
+    status: str = "confirmed"
+    confirm_nav_date: date | None = None
     note: str | None = None
 
     model_config = {"from_attributes": True}
@@ -357,15 +364,24 @@ class AllocationItemUpdate(BaseModel):
     sort_order: int | None = None
 
 
+class PendingOrderItem(BaseModel):
+    amount: float = Field(..., gt=0)
+    nav_date: date | None = None
+    note: str | None = None
+
+
 class InitialHoldingItem(BaseModel):
     asset_id: int
-    # mv_profit: 当前市值 + 持有收益(元) | mv_return_pct: 当前市值 + 持有收益率(%) | shares_cost: 持有份额 + 成本价
-    input_mode: str = Field("mv_profit", pattern="^(mv_profit|mv_return_pct|shares_cost)$")
-    current_value: float | None = None     # 当前持仓市值 (CNY)
+    # mv_profit: 当前市值 + 持有收益(元) | mv_return_pct: 当前市值 + 持有收益率(%) | shares_cost: 持有份额 + 成本价 | pending_only: 仅在途待确认
+    input_mode: str = Field("mv_profit", pattern="^(mv_profit|mv_return_pct|shares_cost|pending_only)$")
+    current_value: float | None = None     # 当前持仓市值 (CNY，含在途金额时会自动扣除 pending_amount)
     profit_amount: float | None = None     # 当前持有收益 (CNY，可正可负)
     return_pct: float | None = None        # 当前持有收益率 (%)
-    shares: float | None = None            # 持有份额/股数/币数
-    avg_cost: float | None = None          # 持仓成本价 (CNY)
+    shares: float | None = None            # 已确认持有份额/股数/币数
+    avg_cost: float | None = None          # 已确认持仓成本价 (CNY)
+    pending_amount: float | None = Field(None, ge=0)  # 在途/待确认申购总额 (CNY，如 QDII 尚未确认份额的在途资金)
+    pending_nav_date: date | None = None              # 在途资金对应的申购净值日
+    pending_orders: list[PendingOrderItem] | None = None  # 可选：逐笔在途待确认明细
     init_date: datetime | None = None      # 建仓参考日期
     replace_existing: bool = True          # 是否覆盖该标的已有持仓流水（校准模式）
     note: str | None = None
@@ -381,4 +397,13 @@ class TransactionUpdate(BaseModel):
     price: float | None = None
     amount: float | None = None
     fee: float | None = None
+    status: str | None = Field(None, pattern="^(confirmed|pending)$")
+    confirm_nav_date: date | None = None
+    note: str | None = None
+
+
+class TransactionConfirmRequest(BaseModel):
+    price: float | None = Field(None, gt=0)   # 确认净值/单价 (CNY)
+    shares: float | None = Field(None, gt=0)  # 确认份额（若不填则按 (amount - fee) / price 自动换算）
+    fee: float | None = Field(None, ge=0)     # 手续费（若不填则按产品费率或原值计算）
     note: str | None = None

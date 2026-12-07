@@ -70,46 +70,64 @@ def compute_xirr(cashflows: list[tuple[datetime, float]]) -> float | None:
 
 
 def compute_asset_metrics(asset: Asset, txs: list[Transaction]) -> dict[str, float]:
-    """根据交易流水按加权平均成本法计算单个标的的持仓份额、成本、市值、盈亏与日盈亏."""
+    """
+    根据交易流水按加权平均成本法计算单个标的的持仓份额、成本、市值、盈亏与日盈亏。
+    兼容「在途 / 待确认资金 (status == 'pending')」：
+    - 在途申购计入总资产 (market_value = confirmed_mv + pending_amount) 与总投入本金，保证总资产与仓位占比与天天基金一致；
+    - 在途资金暂不折算份额、不产生虚假涨跌与虚假盈亏，持仓收益率基于已确认持仓成本核算；
+    - 净值公布确认后自动转为 confirmed 份额参与收益计算。
+    """
     shares = 0.0
-    cost_basis = 0.0
+    confirmed_cost_basis = 0.0
+    pending_amount = 0.0
+    pending_count = 0
     total_invested = 0.0
     realized_pnl = 0.0
     total_fee = 0.0
 
     for tx in sorted(txs, key=lambda x: (x.tx_date, x.id)):
+        tx_status = getattr(tx, "status", None) or "confirmed"
+        if tx_status == "pending":
+            if tx.tx_type in ("buy", "dca", "rebalance_buy"):
+                pending_amount += float(tx.amount or 0.0)
+                pending_count += 1
+                total_invested += float(tx.amount or 0.0)
+            continue
+
         total_fee += tx.fee or 0.0
         if tx.tx_type in ("buy", "dca", "rebalance_buy"):
             shares += tx.shares
-            cost_basis += tx.amount + (tx.fee or 0.0)
+            confirmed_cost_basis += tx.amount + (tx.fee or 0.0)
             total_invested += tx.amount + (tx.fee or 0.0)
         elif tx.tx_type in ("sell", "rebalance_sell"):
             if shares > 1e-9:
-                avg_c = cost_basis / shares
+                avg_c = confirmed_cost_basis / shares
                 sell_shares = min(tx.shares, shares)
                 cost_removed = avg_c * sell_shares
                 realized_pnl += (tx.amount - (tx.fee or 0.0)) - cost_removed
                 shares -= sell_shares
-                cost_basis = max(0.0, cost_basis - cost_removed)
+                confirmed_cost_basis = max(0.0, confirmed_cost_basis - cost_removed)
         elif tx.tx_type == "dividend":
             realized_pnl += tx.amount
 
     if shares < 1e-8:
         shares = 0.0
-        cost_basis = 0.0
+        confirmed_cost_basis = 0.0
 
     price_cny = asset.price_cny or asset.current_price or 0.0
-    market_value = shares * price_cny
-    avg_cost = (cost_basis / shares) if shares > 0 else 0.0
-    unrealized_pnl = market_value - cost_basis
-    unrealized_pnl_pct = (unrealized_pnl / cost_basis * 100.0) if cost_basis > 0 else 0.0
+    confirmed_mv = shares * price_cny
+    market_value = confirmed_mv + pending_amount
+    cost_basis = confirmed_cost_basis + pending_amount
+    avg_cost = (confirmed_cost_basis / shares) if shares > 0 else 0.0
+    unrealized_pnl = confirmed_mv - confirmed_cost_basis
+    unrealized_pnl_pct = (unrealized_pnl / confirmed_cost_basis * 100.0) if confirmed_cost_basis > 0 else 0.0
 
-    # 今日预估盈亏
+    # 今日预估盈亏（仅对已确认份额计算，在途资金不计今日涨跌）
     chg_pct = asset.estimated_change_pct if (
         asset.asset_type == "otc_fund" and asset.estimated_change_pct is not None
     ) else (asset.change_pct or 0.0)
-    if market_value > 0 and chg_pct != 0 and (100.0 + chg_pct) != 0:
-        daily_pnl = market_value - market_value / (1.0 + chg_pct / 100.0)
+    if confirmed_mv > 0 and chg_pct != 0 and (100.0 + chg_pct) != 0:
+        daily_pnl = confirmed_mv - confirmed_mv / (1.0 + chg_pct / 100.0)
     else:
         daily_pnl = 0.0
 
@@ -118,6 +136,9 @@ def compute_asset_metrics(asset: Asset, txs: list[Transaction]) -> dict[str, flo
         "avg_cost": round(avg_cost, 4),
         "cost_basis": round(cost_basis, 2),
         "market_value": round(market_value, 2),
+        "confirmed_market_value": round(confirmed_mv, 2),
+        "pending_amount": round(pending_amount, 2),
+        "pending_count": pending_count,
         "unrealized_pnl": round(unrealized_pnl, 2),
         "unrealized_pnl_pct": round(unrealized_pnl_pct, 2),
         "realized_pnl": round(realized_pnl, 2),
@@ -155,6 +176,9 @@ def enrich_assets(db: Session, assets: list[Asset] | None = None) -> list[dict[s
             "avg_cost": m["avg_cost"],
             "cost_basis": m["cost_basis"],
             "market_value": m["market_value"],
+            "confirmed_market_value": m["confirmed_market_value"],
+            "pending_amount": m["pending_amount"],
+            "pending_count": int(m["pending_count"]),
             "unrealized_pnl": m["unrealized_pnl"],
             "unrealized_pnl_pct": m["unrealized_pnl_pct"],
             "daily_pnl": m["daily_pnl"],

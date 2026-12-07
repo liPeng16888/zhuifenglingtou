@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { X, Calculator } from "lucide-react";
+import { X, Calculator, Clock } from "lucide-react";
 import { api } from "@/lib/api";
 import type { Asset } from "@/lib/types";
 import { useAppTheme } from "./ThemeProvider";
@@ -29,10 +29,13 @@ export function TransactionModal({
   const [amount, setAmount] = useState("1000");
   const [price, setPrice] = useState("");
   const [fee, setFee] = useState("0");
+  const [isPending, setIsPending] = useState(false);
+  const [confirmNavDate, setConfirmNavDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [note, setNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
   const selectedAsset = assets.find((a) => a.id === assetId);
+  const canBePending = ["dca", "buy", "rebalance_buy"].includes(txType);
 
   useEffect(() => {
     if (open) {
@@ -51,7 +54,10 @@ export function TransactionModal({
             : found.spread_rate ?? 0.1;
         setFee(((defaultAmt * rate) / 100).toFixed(2));
       }
-      setTxDate(new Date().toISOString().slice(0, 16));
+      const nowIso = new Date().toISOString();
+      setTxDate(nowIso.slice(0, 16));
+      setConfirmNavDate(nowIso.slice(0, 10));
+      setIsPending(false);
       setNote("");
     }
   }, [open, defaultAssetId, assets]);
@@ -83,16 +89,24 @@ export function TransactionModal({
     }
     setSubmitting(true);
     try {
+      const pendingFlag = canBePending && isPending;
       await api.createTransaction({
         asset_id: assetId,
         tx_type: txType,
         tx_date: new Date(txDate).toISOString(),
         amount: parseFloat(amount),
-        price: parseFloat(price),
-        fee: parseFloat(fee) || 0,
-        note: note.trim() || null,
+        price: pendingFlag ? undefined : parseFloat(price),
+        fee: pendingFlag ? 0 : parseFloat(fee) || 0,
+        status: pendingFlag ? "pending" : "confirmed",
+        confirm_nav_date: pendingFlag ? confirmNavDate || txDate.slice(0, 10) : undefined,
+        note: note.trim() || (pendingFlag ? `在途待确认（待 ${confirmNavDate} 净值公布后自动折算）` : null),
       });
-      toast("交易记录已保存，持仓与权重已自动重算", "success");
+      toast(
+        pendingFlag
+          ? "已记入在途待确认资金，净值公布后将自动折算份额"
+          : "交易记录已保存，持仓与权重已自动重算",
+        "success"
+      );
       onSuccess();
       onClose();
     } catch (err: unknown) {
@@ -177,6 +191,32 @@ export function TransactionModal({
                 </div>
               </div>
 
+              {canBePending && (
+                <div className="rounded-2xl bg-amber-50/70 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-500/25 p-3 space-y-2">
+                  <label className="flex items-center gap-2 text-xs font-semibold text-amber-800 dark:text-amber-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={isPending}
+                      onChange={(e) => setIsPending(e.target.checked)}
+                      className="rounded border-amber-300 text-amber-600 focus:ring-amber-500"
+                    />
+                    <Clock className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    <span>在途 / 待确认份额（适合 QDII T+2 尚未公布净值，净值到位后自动确认）</span>
+                  </label>
+                  {isPending && (
+                    <div className="flex items-center gap-2 text-xs pl-5">
+                      <span className="text-amber-700 dark:text-amber-300">确认净值日期：</span>
+                      <input
+                        type="date"
+                        value={confirmNavDate}
+                        onChange={(e) => setConfirmNavDate(e.target.value)}
+                        className="rounded-lg border border-amber-200 dark:border-amber-500/40 bg-white dark:bg-slate-950 px-2.5 py-1 text-xs outline-none"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-500 mb-1.5">成交金额 (CNY)</label>
@@ -196,10 +236,12 @@ export function TransactionModal({
                     type="number"
                     step="0.0001"
                     min="0.0001"
-                    required
-                    value={price}
+                    required={!(canBePending && isPending)}
+                    disabled={canBePending && isPending}
+                    placeholder={canBePending && isPending ? "待净值公布" : ""}
+                    value={canBePending && isPending ? "" : price}
                     onChange={(e) => setPrice(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 px-3 py-2.5 text-sm tabular-nums outline-none focus:border-indigo-500"
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 px-3 py-2.5 text-sm tabular-nums outline-none focus:border-indigo-500 disabled:opacity-50"
                   />
                 </div>
                 <div>
@@ -208,9 +250,10 @@ export function TransactionModal({
                     type="number"
                     step="0.01"
                     min="0"
-                    value={fee}
+                    disabled={canBePending && isPending}
+                    value={canBePending && isPending ? "0" : fee}
                     onChange={(e) => setFee(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 px-3 py-2.5 text-sm tabular-nums outline-none focus:border-indigo-500"
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 px-3 py-2.5 text-sm tabular-nums outline-none focus:border-indigo-500 disabled:opacity-50"
                   />
                 </div>
               </div>
@@ -218,10 +261,18 @@ export function TransactionModal({
               <div className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-500/10 text-xs text-indigo-700 dark:text-indigo-300">
                 <span className="flex items-center gap-1.5">
                   <Calculator className="w-3.5 h-3.5" />
-                  预计确认份额
+                  {canBePending && isPending ? "份额确认方式" : "预计确认份额"}
                 </span>
                 <span className="font-semibold tabular-nums">
-                  {estShares} {selectedAsset?.asset_type === "gold" && !/^\d+$/.test(selectedAsset.code) ? "克" : selectedAsset?.asset_type === "crypto" ? selectedAsset.code : "份/股"}
+                  {canBePending && isPending
+                    ? `待 ${confirmNavDate} 净值公布后自动确认`
+                    : `${estShares} ${
+                        selectedAsset?.asset_type === "gold" && !/^\d+$/.test(selectedAsset.code)
+                          ? "克"
+                          : selectedAsset?.asset_type === "crypto"
+                          ? selectedAsset.code
+                          : "份/股"
+                      }`}
                 </span>
               </div>
 

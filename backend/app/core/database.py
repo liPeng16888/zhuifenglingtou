@@ -62,6 +62,17 @@ def ensure_schema_migrations():
                 if col_name not in existing_asset_cols:
                     conn.execute(text(f"ALTER TABLE assets ADD COLUMN {col_name} {col_type}"))
 
+    if "transactions" in table_names:
+        existing_tx_cols = {c["name"] for c in insp.get_columns("transactions")}
+        tx_additions = [
+            ("status", "VARCHAR(16) DEFAULT 'confirmed'"),
+            ("confirm_nav_date", "DATE"),
+        ]
+        with engine.begin() as conn:
+            for col_name, col_type in tx_additions:
+                if col_name not in existing_tx_cols:
+                    conn.execute(text(f"ALTER TABLE transactions ADD COLUMN {col_name} {col_type}"))
+
 
 def get_db():
     db = SessionLocal()

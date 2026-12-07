@@ -127,6 +127,9 @@ class Transaction(Base):
     price: Mapped[float] = mapped_column(Float, nullable=False)   # CNY 单价
     amount: Mapped[float] = mapped_column(Float, nullable=False)  # CNY 成交金额
     fee: Mapped[float] = mapped_column(Float, default=0.0)        # CNY 手续费
+    # confirmed | pending（在途/待确认份额，典型如 QDII T+2 净值滞后）
+    status: Mapped[str] = mapped_column(String(16), default="confirmed")
+    confirm_nav_date: Mapped[date | None] = mapped_column(Date, nullable=True)  # 应按哪天正式净值确认份额
     note: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
 

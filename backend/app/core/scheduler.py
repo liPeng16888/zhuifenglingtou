@@ -7,7 +7,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 from app.core.config import settings
 from app.core.database import SessionLocal
-from app.services.auto_dca import execute_auto_dca
+from app.services.auto_dca import execute_auto_dca, settle_pending_transactions
 from app.services.market_data import sync_all_assets, warm_up_all_history_cache
 from app.services.rebalance import evaluate_rebalance_rules
 
@@ -41,10 +41,11 @@ def _job_otc_valuation():
 
 
 def _job_otc_nav():
-    """场外基金晚间正式净值与次日晨间复核（20:30 / 22:30 / 08:30）."""
+    """场外基金晚间正式净值与次日晨间复核（20:30 / 22:30 / 08:30），同步后自动确认在途份额."""
     db = SessionLocal()
     try:
         sync_all_assets(db, asset_types=["otc_fund"], include_details=False, sync_type="otc_nav")
+        settle_pending_transactions(db, notify_webhook=True)
         evaluate_rebalance_rules(db)
     except Exception as exc:
         logger.exception("otc nav sync failed: %s", exc)
@@ -81,10 +82,11 @@ def _job_crypto():
 
 
 def _job_daily_history_cache():
-    """每日晚间增量补齐全部产品的本地历史日线缓存."""
+    """每日晚间增量补齐全部产品的本地历史日线缓存，并复核确认在途份额."""
     db = SessionLocal()
     try:
         warm_up_all_history_cache(db)
+        settle_pending_transactions(db, notify_webhook=True, allow_remote_fetch=False)
     except Exception as exc:
         logger.exception("daily history cache sync failed: %s", exc)
     finally:

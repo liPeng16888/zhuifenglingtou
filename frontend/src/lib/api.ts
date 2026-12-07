@@ -131,6 +131,19 @@ export const api = {
     req<TransactionItem>(`/api/transactions/${id}`, { method: "PATCH", body: JSON.stringify(payload) }),
   deleteTransaction: (id: number) =>
     req<{ deleted: boolean }>(`/api/transactions/${id}`, { method: "DELETE" }),
+  settlePendingTransactions: (assetId?: number, notifyWebhook = false) =>
+    req<{ settled_count: number; remaining_pending: number; settled: unknown[] }>(
+      `/api/transactions/settle-pending?notify_webhook=${notifyWebhook}${assetId ? `&asset_id=${assetId}` : ""}`,
+      { method: "POST" }
+    ),
+  confirmTransaction: (
+    id: number,
+    payload: { price?: number; shares?: number; fee?: number; note?: string }
+  ) =>
+    req<TransactionItem>(`/api/transactions/${id}/confirm`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 
   initHoldingsBatch: (items: Record<string, unknown>[]) =>
     req<{ count: number; items: { asset_id: number; code: string; name: string; shares: number; avg_cost: number; cost_basis: number; market_value: number }[] }>(

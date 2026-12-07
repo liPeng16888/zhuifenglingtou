@@ -588,3 +588,89 @@ def test_merged_group_rebalance_and_multi_target_rules(monkeypatch):
     assert any("黄金低波动窄幅偏离" in t for t in titles)
     assert any("纳指组合止盈20%" in t for t in titles)
     assert not any("加密高波动宽幅偏离" in t for t in titles)
+
+
+def test_qdii_pending_holdings_and_auto_settlement(monkeypatch):
+    from app.models.models import HistoricalPriceCache, WebhookChannel
+    from app.services import auto_dca as ad
+
+    db = _make_memory_db()
+    sent = []
+    monkeypatch.setattr(ad, "_dispatch_to_webhooks", lambda _db, t, m, s: (sent.append((t, m)) or "sent", "OK"))
+
+    # 精确还原用户天天基金 019172 截图：最新净值(12-03) 1.6303，资产 232.92，持仓收益 +2.92，含 12-04/12-07 各 ¥10 待确认
+    qdii = Asset(
+        code="019172",
+        name="摩根纳斯达克100指数(QDII)人民币A",
+        asset_type="otc_fund",
+        current_price=1.6303,
+        price_cny=1.6303,
+        nav_date="2026-12-03",
+        purchase_fee_discount=0.15,
+        dca_amount=10.0,
+        dca_frequency="daily",
+        auto_dca_enabled=True,
+    )
+    new_qdii = Asset(
+        code="019305",
+        name="摩根标普500指数(QDII)人民币C",
+        asset_type="otc_fund",
+        current_price=1.5000,
+        price_cny=1.5000,
+        nav_date="2026-12-03",
+    )
+    db.add_all([qdii, new_qdii])
+    db.add(WebhookChannel(name="飞书确认群", channel_type="feishu", webhook_url="https://example.com/hook", enabled=True))
+    db.commit()
+
+    # 1. 期初导入：既有「总资产232.92 + 收益2.92 + 2笔待确认共¥20」，也有「刚买0份额仅在途¥50」
+    ad.apply_initial_holdings(db, [
+        {
+            "asset_id": qdii.id,
+            "input_mode": "mv_profit",
+            "current_value": 232.92,
+            "profit_amount": 2.92,
+            "pending_orders": [
+                {"amount": 10.0, "nav_date": date(2026, 12, 4)},
+                {"amount": 10.0, "nav_date": date(2026, 12, 7)},
+            ],
+        },
+        {
+            "asset_id": new_qdii.id,
+            "input_mode": "pending_only",
+            "pending_amount": 50.0,
+            "pending_nav_date": date(2026, 12, 7),
+        },
+    ])
+
+    enriched = {a["code"]: a for a in enrich_assets(db)}
+    # 019172：自动扣除在途¥20后，确认市值212.92 -> 份额精确反算为 130.60 份，总资产=232.92，持仓收益=+2.92
+    assert abs(enriched["019172"]["holding_shares"] - 130.6017) < 0.01
+    assert abs(enriched["019172"]["confirmed_market_value"] - 212.92) < 0.05
+    assert abs(enriched["019172"]["pending_amount"] - 20.0) < 0.01
+    assert enriched["019172"]["pending_count"] == 2
+    assert abs(enriched["019172"]["market_value"] - 232.92) < 0.05
+    assert abs(enriched["019172"]["unrealized_pnl"] - 2.92) < 0.05
+
+    # 019305：刚买未出份额，总资产=50.0，持有份额=0，无虚假盈亏
+    assert enriched["019305"]["holding_shares"] == 0.0
+    assert enriched["019305"]["pending_amount"] == 50.0
+    assert enriched["019305"]["market_value"] == 50.0
+    assert enriched["019305"]["unrealized_pnl"] == 0.0
+
+    # 2. 模拟 12-04 正式净值 (1.6400) 公布入库 -> 自动确认 12-04 那笔 ¥10，12-07 仍保持待确认
+    db.add(HistoricalPriceCache(code="019172", asset_type="otc_fund", trade_date=date(2026, 12, 4), close_price=1.6400))
+    db.commit()
+
+    settle_res = ad.settle_pending_transactions(db, notify_webhook=True, allow_remote_fetch=False)
+    assert settle_res["settled_count"] == 1
+    assert settle_res["remaining_pending"] == 2  # 019172 的 12-07 + 019305 的 12-07
+    assert settle_res["settled"][0]["nav_date"] == "2026-12-04"
+    assert abs(settle_res["settled"][0]["price"] - 1.6400) < 0.0001
+    assert len(sent) == 1
+
+    # 3. QDII 在 12-08 自动定投时，因 nav_date("2026-12-03") < "2026-12-08"，自动记为 pending 而非错用旧净值
+    dca_res = ad.execute_auto_dca(db, target_date=date(2026, 12, 8), notify_webhook=False)
+    assert dca_res["recorded_count"] == 1
+    assert dca_res["recorded"][0]["status"] == "pending"
+    assert dca_res["recorded"][0]["shares"] == 0.0

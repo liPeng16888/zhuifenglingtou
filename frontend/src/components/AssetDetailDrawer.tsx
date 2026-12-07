@@ -436,8 +436,13 @@ export function AssetDetailDrawer({
               </div>
               <div className="grid grid-cols-4 gap-2.5">
               <div className="rounded-2xl bg-slate-50/90 dark:bg-slate-900 p-3 border border-slate-100 dark:border-slate-800">
-                <div className="text-[11px] text-slate-400">当前市值</div>
+                <div className="text-[11px] text-slate-400">当前总资产</div>
                 <div className="text-sm font-bold tabular-nums mt-1">{fmtCNY(detail.market_value)}</div>
+                {(detail.pending_amount ?? 0) > 0 && (
+                  <div className="text-[10px] text-amber-600 dark:text-amber-400 tabular-nums mt-0.5">
+                    含在途 {fmtCNY(detail.pending_amount)} ({detail.pending_count ?? 1}笔待确认)
+                  </div>
+                )}
               </div>
               <div className="rounded-2xl bg-slate-50/90 dark:bg-slate-900 p-3 border border-slate-100 dark:border-slate-800">
                 <div className="text-[11px] text-slate-400">持仓收益</div>

@@ -369,6 +369,11 @@ export default function AssetsPage() {
                           自动定投
                         </span>
                       )}
+                      {(a.pending_amount ?? 0) > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300 tabular-nums">
+                          在途 {fmtCNY(a.pending_amount, 0)}
+                        </span>
+                      )}
                       {(a.dca_total_periods ?? 0) > 0 && (
                         <span className="px-1.5 py-0.5 rounded-md text-[10px] font-medium bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300 tabular-nums">
                           已投 {a.dca_total_periods} 期

@@ -52,6 +52,7 @@ from app.schemas.schemas import (
     RebalanceRuleCreate,
     RebalanceRuleOut,
     RebalanceRuleUpdate,
+    TransactionConfirmRequest,
     TransactionCreate,
     TransactionOut,
     TransactionUpdate,
@@ -59,7 +60,12 @@ from app.schemas.schemas import (
     WebhookChannelOut,
     WebhookChannelUpdate,
 )
-from app.services.auto_dca import apply_initial_holdings, execute_auto_dca
+from app.services.auto_dca import (
+    _estimate_dca_fee_rate,
+    apply_initial_holdings,
+    execute_auto_dca,
+    settle_pending_transactions,
+)
 from app.services.backtest import run_backtest
 from app.services.market_data import (
     _infer_cn_prefix,
@@ -342,6 +348,7 @@ def sync_single_asset(asset_id: int, db: Session = Depends(get_db)):
     sync_all_assets(db, asset_types=[asset.asset_type], include_details=False, sync_type="single_asset")
     sync_asset_details(db, asset)
     db.commit()
+    settle_pending_transactions(db, asset_id=asset.id, notify_webhook=False)
     items = enrich_assets(db)
     for item in items:
         if item["id"] == asset_id:
@@ -484,6 +491,8 @@ def list_transactions(asset_id: int | None = None, limit: int = Query(200, le=10
                 price=tx.price,
                 amount=tx.amount,
                 fee=tx.fee,
+                status=tx.status or "confirmed",
+                confirm_nav_date=tx.confirm_nav_date,
                 note=tx.note,
             )
         )
@@ -496,10 +505,17 @@ def create_transaction(payload: TransactionCreate, db: Session = Depends(get_db)
     if not asset:
         raise HTTPException(status_code=404, detail="关联资产不存在")
 
-    price = payload.price or asset.price_cny or asset.current_price
-    if not price or price <= 0:
-        raise HTTPException(status_code=400, detail="请提供有效的成交单价")
-    shares = payload.shares if (payload.shares and payload.shares > 0) else round(payload.amount / price, 6)
+    is_pending = payload.status == "pending" and payload.tx_type in ("buy", "dca", "rebalance_buy")
+    if is_pending:
+        price = 0.0
+        shares = 0.0
+        confirm_nav_d = payload.confirm_nav_date or payload.tx_date.date()
+    else:
+        price = payload.price or asset.price_cny or asset.current_price
+        if not price or price <= 0:
+            raise HTTPException(status_code=400, detail="请提供有效的成交单价（若尚未出净值可勾选在途待确认）")
+        shares = payload.shares if (payload.shares and payload.shares > 0) else round(payload.amount / price, 6)
+        confirm_nav_d = payload.confirm_nav_date
 
     tx = Transaction(
         asset_id=asset.id,
@@ -508,7 +524,9 @@ def create_transaction(payload: TransactionCreate, db: Session = Depends(get_db)
         shares=shares,
         price=price,
         amount=payload.amount,
-        fee=payload.fee,
+        fee=0.0 if is_pending else payload.fee,
+        status="pending" if is_pending else "confirmed",
+        confirm_nav_date=confirm_nav_d,
         note=payload.note,
     )
     if payload.tx_type in ("buy", "dca", "rebalance_buy"):
@@ -530,6 +548,74 @@ def create_transaction(payload: TransactionCreate, db: Session = Depends(get_db)
         price=tx.price,
         amount=tx.amount,
         fee=tx.fee,
+        status=tx.status or "confirmed",
+        confirm_nav_date=tx.confirm_nav_date,
+        note=tx.note,
+    )
+
+
+@router.post("/transactions/settle-pending")
+def trigger_settle_pending(
+    asset_id: int | None = None,
+    notify_webhook: bool = False,
+    db: Session = Depends(get_db),
+):
+    return settle_pending_transactions(db, asset_id=asset_id, notify_webhook=notify_webhook)
+
+
+@router.post("/transactions/{tx_id}/confirm", response_model=TransactionOut)
+def confirm_pending_transaction(
+    tx_id: int,
+    payload: TransactionConfirmRequest,
+    db: Session = Depends(get_db),
+):
+    tx = db.query(Transaction).filter(Transaction.id == tx_id).first()
+    if not tx:
+        raise HTTPException(status_code=404, detail="交易记录不存在")
+    asset = db.query(Asset).filter(Asset.id == tx.asset_id).first()
+    if not asset:
+        raise HTTPException(status_code=404, detail="关联资产不存在")
+
+    fee = payload.fee if payload.fee is not None else (
+        tx.fee if tx.fee > 0 else round(tx.amount * _estimate_dca_fee_rate(asset) / 100.0, 2)
+    )
+    net_amount = max(0.0, tx.amount - fee)
+
+    if payload.shares and payload.shares > 0:
+        shares = round(payload.shares, 6)
+        price = round(payload.price, 4) if (payload.price and payload.price > 0) else round(net_amount / shares, 4)
+    else:
+        price = payload.price or asset.price_cny or asset.current_price
+        if not price or price <= 0:
+            raise HTTPException(status_code=400, detail="请填写确认净值或确认份额")
+        shares = round((net_amount if asset.asset_type == "otc_fund" else tx.amount) / price, 6)
+
+    tx.price = round(price, 4)
+    tx.shares = shares
+    tx.fee = round(fee, 2)
+    tx.status = "confirmed"
+    if payload.note:
+        tx.note = payload.note
+    elif tx.note and "待确认" in tx.note:
+        tx.note = f"{tx.note} · 已手动确认"
+    db.add(tx)
+    db.commit()
+    db.refresh(tx)
+
+    return TransactionOut(
+        id=tx.id,
+        asset_id=tx.asset_id,
+        asset_code=asset.code,
+        asset_name=asset.name,
+        asset_type=asset.asset_type,
+        tx_type=tx.tx_type,
+        tx_date=tx.tx_date,
+        shares=tx.shares,
+        price=tx.price,
+        amount=tx.amount,
+        fee=tx.fee,
+        status=tx.status or "confirmed",
+        confirm_nav_date=tx.confirm_nav_date,
         note=tx.note,
     )
 
@@ -552,8 +638,8 @@ def update_transaction(tx_id: int, payload: TransactionUpdate, db: Session = Dep
     data = payload.model_dump(exclude_unset=True)
     for k, v in data.items():
         setattr(tx, k, v)
-    # 若只改了金额或单价，自动重算份额
-    if ("amount" in data or "price" in data) and "shares" not in data and tx.price > 0:
+    # 若只改了金额或单价且已确认，自动重算份额
+    if (tx.status or "confirmed") == "confirmed" and ("amount" in data or "price" in data) and "shares" not in data and tx.price > 0:
         tx.shares = round(tx.amount / tx.price, 6)
     db.add(tx)
     db.commit()
@@ -571,6 +657,8 @@ def update_transaction(tx_id: int, payload: TransactionUpdate, db: Session = Dep
         price=tx.price,
         amount=tx.amount,
         fee=tx.fee,
+        status=tx.status or "confirmed",
+        confirm_nav_date=tx.confirm_nav_date,
         note=tx.note,
     )
 
@@ -601,12 +689,13 @@ def run_auto_dca_now(
 @router.post("/sync/now")
 def trigger_sync(include_details: bool = True, db: Session = Depends(get_db)):
     res = sync_all_assets(db, include_details=include_details, sync_type="manual_all")
+    settled = settle_pending_transactions(db, notify_webhook=False)
     alerts = evaluate_rebalance_rules(
         db,
         limit_changes=res.get("limit_changes"),
         fee_changes=res.get("fee_changes"),
     )
-    return {**res, "triggered_alerts": alerts}
+    return {**res, "settled_pending": settled, "triggered_alerts": alerts}
 
 
 @router.get("/sync/status")

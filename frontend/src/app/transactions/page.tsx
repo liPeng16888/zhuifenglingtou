@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Plus, Trash2, Filter, ClipboardCheck, CalendarClock, Pencil, Check, X } from "lucide-react";
+import { Plus, Trash2, Filter, ClipboardCheck, CalendarClock, Pencil, Check, X, Clock, CheckCircle2 } from "lucide-react";
 import { api } from "@/lib/api";
 import type { Asset, TransactionItem } from "@/lib/types";
 import { fmtCNY, fmtDateTime, TX_TYPE_LABELS } from "@/lib/format";
@@ -19,10 +19,15 @@ export default function TransactionsPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [initModalOpen, setInitModalOpen] = useState(false);
   const [runningDca, setRunningDca] = useState(false);
+  const [settling, setSettling] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [confirmingId, setConfirmingId] = useState<number | null>(null);
   const [editPrice, setEditPrice] = useState("");
   const [editAmount, setEditAmount] = useState("");
   const [editFee, setEditFee] = useState("");
+  const [confirmPrice, setConfirmPrice] = useState("");
+  const [confirmShares, setConfirmShares] = useState("");
+  const [confirmFee, setConfirmFee] = useState("");
 
   const loadAll = useCallback(async () => {
     try {
@@ -56,8 +61,70 @@ export default function TransactionsPage() {
       .filter((t) => ["sell", "rebalance_sell"].includes(t.tx_type))
       .reduce((acc, t) => acc + t.amount, 0);
     const feeSum = filtered.reduce((acc, t) => acc + (t.fee || 0), 0);
-    return { buySum, sellSum, feeSum, count: filtered.length };
-  }, [filtered]);
+    const pendingList = txs.filter((t) => t.status === "pending");
+    const pendingSum = pendingList.reduce((acc, t) => acc + t.amount, 0);
+    return {
+      buySum,
+      sellSum,
+      feeSum,
+      count: filtered.length,
+      pendingCount: pendingList.length,
+      pendingSum,
+    };
+  }, [filtered, txs]);
+
+  const handleSettlePending = async () => {
+    setSettling(true);
+    try {
+      const res = await api.settlePendingTransactions(undefined, false);
+      if (res.settled_count > 0) {
+        toast(
+          `已按对应交易日正式净值自动确认 ${res.settled_count} 笔在途份额${
+            res.remaining_pending > 0 ? `（仍有 ${res.remaining_pending} 笔等待净值公布）` : ""
+          }`,
+          "success"
+        );
+      } else {
+        toast(`待确认记录的对应日期正式净值尚未公布（仍余 ${res.remaining_pending} 笔在途）`, "info");
+      }
+      await loadAll();
+    } catch (err: unknown) {
+      toast(err instanceof Error ? err.message : "自动确认失败", "error");
+    } finally {
+      setSettling(false);
+    }
+  };
+
+  const startConfirm = (tx: TransactionItem) => {
+    const a = assets.find((x) => x.id === tx.asset_id);
+    setConfirmingId(tx.id);
+    setEditingId(null);
+    setConfirmPrice(a && a.price_cny > 0 ? String(a.price_cny) : "");
+    setConfirmShares("");
+    setConfirmFee(String(tx.fee || 0));
+  };
+
+  const submitConfirm = async (txId: number) => {
+    try {
+      const pVal = parseFloat(confirmPrice);
+      const sVal = parseFloat(confirmShares);
+      const fVal = parseFloat(confirmFee);
+      if ((Number.isNaN(pVal) || pVal <= 0) && (Number.isNaN(sVal) || sVal <= 0)) {
+        toast("请填写确认净值或确认份额", "error");
+        return;
+      }
+      await api.confirmTransaction(txId, {
+        price: !Number.isNaN(pVal) && pVal > 0 ? pVal : undefined,
+        shares: !Number.isNaN(sVal) && sVal > 0 ? sVal : undefined,
+        fee: !Number.isNaN(fVal) && fVal >= 0 ? fVal : undefined,
+      });
+      toast("该笔在途资金已手动确认份额，持仓与收益已更新", "success");
+      setConfirmingId(null);
+      await loadAll();
+    } catch (err: unknown) {
+      toast(err instanceof Error ? err.message : "确认份额失败", "error");
+    }
+  };
 
   const handleRunDueDca = async () => {
     setRunningDca(true);
@@ -170,6 +237,31 @@ export default function TransactionsPage() {
         </div>
       </div>
 
+      {/* 在途/待确认资金提醒横幅 */}
+      {stats.pendingCount > 0 && (
+        <div className="rounded-3xl bg-amber-50/80 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-500/25 px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
+            <Clock className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold">
+                当前有 {stats.pendingCount} 笔在途待确认交易，合计 {fmtCNY(stats.pendingSum)}
+              </div>
+              <div className="text-[11px] text-amber-700/90 dark:text-amber-300/80 mt-0.5">
+                已计入总资产与仓位占比但不产生虚假盈亏；QDII / 场外基金正式净值公布后将自动折算份额，也可在下方手动填入净值/份额立即确认。
+              </div>
+            </div>
+          </div>
+          <button
+            onClick={handleSettlePending}
+            disabled={settling}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white shadow-xs cursor-pointer disabled:opacity-60 shrink-0 w-fit"
+          >
+            <CheckCircle2 className="w-3.5 h-3.5" />
+            {settling ? "检查净值中..." : "检查净值并自动确认"}
+          </button>
+        </div>
+      )}
+
       {/* 筛选栏 + 流水表 */}
       <div className="glass-card rounded-3xl p-5 space-y-4">
         <div className="flex flex-wrap items-center gap-3">
@@ -232,22 +324,52 @@ export default function TransactionsPage() {
                     label: tx.tx_type,
                     badge: "bg-slate-100 text-slate-600",
                   };
+                  const isPending = tx.status === "pending";
                   return (
-                    <tr key={tx.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
+                    <tr
+                      key={tx.id}
+                      className={
+                        isPending
+                          ? "bg-amber-50/40 dark:bg-amber-500/5 hover:bg-amber-50/70 dark:hover:bg-amber-500/10"
+                          : "hover:bg-slate-50/70 dark:hover:bg-slate-800/30"
+                      }
+                    >
                       <td className="py-3 pr-3 tabular-nums text-slate-500 whitespace-nowrap">
-                        {fmtDateTime(tx.tx_date)}
+                        <div>{fmtDateTime(tx.tx_date)}</div>
+                        {isPending && tx.confirm_nav_date && (
+                          <div className="text-[10px] text-amber-600 dark:text-amber-400">
+                            待 {tx.confirm_nav_date} 净值
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-2">
                         <div className="font-semibold text-slate-800 dark:text-slate-100">{tx.asset_name}</div>
                         <div className="text-[11px] text-slate-400 font-mono">{tx.asset_code}</div>
                       </td>
-                      <td className="py-3 px-2">
-                        <span className={`px-2 py-0.5 rounded-md text-[10px] font-semibold ${badge.badge}`}>
-                          {badge.label}
-                        </span>
+                      <td className="py-3 px-2 whitespace-nowrap">
+                        <div className="flex items-center gap-1 flex-wrap">
+                          <span className={`px-2 py-0.5 rounded-md text-[10px] font-semibold ${badge.badge}`}>
+                            {badge.label}
+                          </span>
+                          {isPending && (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300">
+                              <Clock className="w-2.5 h-2.5" />
+                              在途待确认
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-3 px-2 text-right tabular-nums">
-                        {editingId === tx.id ? (
+                        {confirmingId === tx.id ? (
+                          <input
+                            type="number"
+                            step="0.0001"
+                            placeholder="确认净值"
+                            value={confirmPrice}
+                            onChange={(e) => setConfirmPrice(e.target.value)}
+                            className="w-20 text-right rounded-lg border border-emerald-400 bg-white dark:bg-slate-950 px-1.5 py-1 text-xs"
+                          />
+                        ) : editingId === tx.id ? (
                           <input
                             type="number"
                             step="0.0001"
@@ -255,11 +377,28 @@ export default function TransactionsPage() {
                             onChange={(e) => setEditPrice(e.target.value)}
                             className="w-20 text-right rounded-lg border border-indigo-400 bg-white dark:bg-slate-950 px-1.5 py-1 text-xs"
                           />
+                        ) : isPending ? (
+                          <span className="text-amber-600 dark:text-amber-400 text-[11px]">待公布</span>
                         ) : (
                           `¥${tx.price.toFixed(4)}`
                         )}
                       </td>
-                      <td className="py-3 px-2 text-right tabular-nums">{tx.shares.toFixed(4)}</td>
+                      <td className="py-3 px-2 text-right tabular-nums">
+                        {confirmingId === tx.id ? (
+                          <input
+                            type="number"
+                            step="0.0001"
+                            placeholder="份额(选填)"
+                            value={confirmShares}
+                            onChange={(e) => setConfirmShares(e.target.value)}
+                            className="w-20 text-right rounded-lg border border-emerald-400 bg-white dark:bg-slate-950 px-1.5 py-1 text-xs"
+                          />
+                        ) : isPending ? (
+                          <span className="text-amber-600 dark:text-amber-400 text-[11px]">待折算</span>
+                        ) : (
+                          tx.shares.toFixed(4)
+                        )}
+                      </td>
                       <td className="py-3 px-2 text-right font-semibold tabular-nums">
                         {editingId === tx.id ? (
                           <input
@@ -274,7 +413,15 @@ export default function TransactionsPage() {
                         )}
                       </td>
                       <td className="py-3 px-2 text-right tabular-nums text-slate-400">
-                        {editingId === tx.id ? (
+                        {confirmingId === tx.id ? (
+                          <input
+                            type="number"
+                            step="0.01"
+                            value={confirmFee}
+                            onChange={(e) => setConfirmFee(e.target.value)}
+                            className="w-16 text-right rounded-lg border border-emerald-400 bg-white dark:bg-slate-950 px-1.5 py-1 text-xs"
+                          />
+                        ) : editingId === tx.id ? (
                           <input
                             type="number"
                             step="0.01"
@@ -288,7 +435,25 @@ export default function TransactionsPage() {
                       </td>
                       <td className="py-3 px-2 text-slate-500 max-w-[180px] truncate">{tx.note || "--"}</td>
                       <td className="py-3 pl-2 text-right whitespace-nowrap">
-                        {editingId === tx.id ? (
+                        {confirmingId === tx.id ? (
+                          <span className="inline-flex items-center gap-1">
+                            <button
+                              onClick={() => submitConfirm(tx.id)}
+                              className="inline-flex items-center gap-0.5 px-2 py-1 rounded-lg text-[11px] font-semibold bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer"
+                              title="提交确认份额"
+                            >
+                              <Check className="w-3 h-3" />
+                              确认
+                            </button>
+                            <button
+                              onClick={() => setConfirmingId(null)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                              title="取消"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </span>
+                        ) : editingId === tx.id ? (
                           <span className="inline-flex items-center gap-1">
                             <button
                               onClick={() => saveEdit(tx.id)}
@@ -307,13 +472,25 @@ export default function TransactionsPage() {
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1">
-                            <button
-                              onClick={() => startEdit(tx)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-500/10 cursor-pointer"
-                              title="微调成交价/金额/手续费"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
+                            {isPending && (
+                              <button
+                                onClick={() => startConfirm(tx)}
+                                className="inline-flex items-center gap-0.5 px-2 py-1 rounded-lg text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-500/30 hover:bg-emerald-100 cursor-pointer"
+                                title="手动填入净值或份额立即确认"
+                              >
+                                <CheckCircle2 className="w-3 h-3" />
+                                确认份额
+                              </button>
+                            )}
+                            {!isPending && (
+                              <button
+                                onClick={() => startEdit(tx)}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-500/10 cursor-pointer"
+                                title="微调成交价/金额/手续费"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                             <button
                               onClick={() => handleDelete(tx.id)}
                               className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
