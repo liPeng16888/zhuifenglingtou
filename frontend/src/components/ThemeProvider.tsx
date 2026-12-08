@@ -75,16 +75,16 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   return (
     <AppContext.Provider value={{ dark, toggleDark, cnColor, toggleCnColor, toast }}>
       {children}
-      <div className="fixed bottom-5 right-5 z-[100] flex flex-col gap-2 pointer-events-none">
+      <div className="fixed top-[calc(3.75rem+env(safe-area-inset-top,0px))] inset-x-3 sm:inset-x-auto sm:top-auto sm:bottom-5 sm:right-5 z-[100] flex flex-col items-center sm:items-end gap-2 pointer-events-none">
         <AnimatePresence>
           {toasts.map((t) => (
             <motion.div
               key={t.id}
-              initial={{ opacity: 0, y: 16, scale: 0.96 }}
+              initial={{ opacity: 0, y: -12, scale: 0.96 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 8, scale: 0.96 }}
+              exit={{ opacity: 0, y: -8, scale: 0.96 }}
               transition={{ type: "spring", stiffness: 420, damping: 32 }}
-              className="pointer-events-auto flex items-center gap-2.5 px-4 py-3 rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200/80 dark:border-slate-700/80 shadow-xl text-sm font-medium text-slate-800 dark:text-slate-100 max-w-sm"
+              className="pointer-events-auto flex items-center gap-2.5 px-4 py-3 rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200/80 dark:border-slate-700/80 shadow-xl text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-100 w-full sm:w-auto max-w-sm"
             >
               {t.type === "success" && <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />}
               {t.type === "error" && <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />}

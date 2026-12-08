@@ -33,6 +33,7 @@ import { AddAssetModal } from "@/components/AddAssetModal";
 import { TransactionModal } from "@/components/TransactionModal";
 import { AssetGroupModal } from "@/components/AssetGroupModal";
 import { InitialHoldingModal } from "@/components/InitialHoldingModal";
+import { MobileSection } from "@/components/MobileSection";
 
 const CATEGORY_TABS: { key: "all" | AssetType; label: string }[] = [
   { key: "all", label: "全部品类" },
@@ -116,28 +117,28 @@ export default function AssetsPage() {
   }, [assets, scope, category, keyword]);
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div className="space-y-4 sm:space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
             资产与关注池
           </h1>
           <p className="text-xs text-slate-500 mt-1">
             查看场外基金限购额度与全费率、场内 ETF 实时溢价率与 IOPV、黄金/加密货币/A股详情
           </p>
         </div>
-        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
+        <div className="grid grid-cols-2 sm:flex sm:flex-nowrap items-center gap-2 shrink-0">
           <button
             onClick={handleSyncAll}
             disabled={syncing}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-2xl text-xs font-semibold whitespace-nowrap bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:border-indigo-300 cursor-pointer disabled:opacity-60"
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-2xl text-xs font-semibold whitespace-nowrap bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:border-indigo-300 cursor-pointer disabled:opacity-60 active:scale-[0.98]"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${syncing ? "animate-spin text-indigo-500" : ""}`} />
             {syncing ? "更新中..." : "全量同步"}
           </button>
           <button
             onClick={() => setInitHoldingOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-2xl text-xs font-semibold whitespace-nowrap bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-500/25 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-2xl text-xs font-semibold whitespace-nowrap bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-500/25 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 cursor-pointer active:scale-[0.98]"
           >
             <ClipboardCheck className="w-3.5 h-3.5" />
             期初持仓导入
@@ -147,14 +148,14 @@ export default function AssetsPage() {
               setEditingGroup(null);
               setGroupModalOpen(true);
             }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-2xl text-xs font-semibold whitespace-nowrap bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-500/25 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-2xl text-xs font-semibold whitespace-nowrap bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-500/25 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 cursor-pointer active:scale-[0.98]"
           >
             <FolderKanban className="w-3.5 h-3.5" />
             创建投资组合
           </button>
           <button
             onClick={() => setAddOpen(true)}
-            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs font-semibold whitespace-nowrap bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm shadow-indigo-500/20 cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs font-semibold whitespace-nowrap bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm shadow-indigo-500/20 cursor-pointer active:scale-[0.98]"
           >
             <Plus className="w-4 h-4" />
             添加产品
@@ -163,8 +164,8 @@ export default function AssetsPage() {
       </div>
 
       {/* 过滤栏 */}
-      <div className="glass-card rounded-3xl p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-        <div className="flex items-center gap-1 bg-slate-100/80 dark:bg-slate-800/80 p-1 rounded-2xl w-fit shrink-0 overflow-x-auto">
+      <div className="glass-card rounded-3xl p-3.5 sm:p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+        <div className="flex items-center gap-1 bg-slate-100/80 dark:bg-slate-800/80 p-1 rounded-2xl w-full sm:w-fit shrink-0 overflow-x-auto no-scrollbar">
           {[
             { key: "all", label: `全部 (${assets.length})` },
             { key: "holding", label: `我的持仓 (${assets.filter((a) => a.is_holding || a.market_value > 0).length})`, icon: Briefcase },
@@ -185,38 +186,63 @@ export default function AssetsPage() {
           ))}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {CATEGORY_TABS.map((t) => (
-            <button
-              key={t.key}
-              onClick={() => setCategory(t.key)}
-              className={`px-2.5 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap transition-all cursor-pointer ${
-                category === t.key
-                  ? "bg-slate-900 dark:bg-indigo-600 text-white"
-                  : "bg-slate-100/80 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700/70"
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 sm:gap-1.5">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 sm:pb-0">
+            {CATEGORY_TABS.map((t) => (
+              <button
+                key={t.key}
+                onClick={() => setCategory(t.key)}
+                className={`px-2.5 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap transition-all cursor-pointer shrink-0 ${
+                  category === t.key
+                    ? "bg-slate-900 dark:bg-indigo-600 text-white"
+                    : "bg-slate-100/80 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700/70"
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
 
-          <div className="relative">
+          <div className="relative w-full sm:w-auto">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
             <input
               type="text"
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
               placeholder="筛选代码/名称..."
-              className="pl-8 pr-3 py-1.5 rounded-xl text-xs border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 outline-none focus:border-indigo-500 w-36"
+              className="pl-8 pr-3 py-2 sm:py-1.5 rounded-xl text-xs border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 outline-none focus:border-indigo-500 w-full sm:w-36"
             />
           </div>
         </div>
       </div>
 
-      {/* 手动创建的投资组合聚合视图 */}
+      {/* 手动创建的投资组合聚合视图（手机端在全部/持仓视图下默认折叠，切到“投资组合”Tab 时自动展开） */}
       {(scope === "groups" || (scope !== "watchlist" && groups.length > 0)) && (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
+        <MobileSection
+          title="我的投资组合"
+          summary={
+            groups.length > 0
+              ? `${groups.length} 个组合 · 合并市值 ${fmtCNY(
+                  groups.reduce((s, g) => s + (g.market_value || 0), 0),
+                  0
+                )}`
+              : "暂无投资组合 · 可将同标的基金合并核算"
+          }
+          icon={<FolderKanban className="w-3.5 h-3.5 text-indigo-500" />}
+          badge={
+            groups.length > 0 ? (
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-50 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-300 tabular-nums">
+                {groups.length}
+              </span>
+            ) : undefined
+          }
+          defaultOpen={scope === "groups"}
+          forceOpen={scope === "groups"}
+          breakpoint="md"
+          className="glass-card rounded-3xl md:bg-transparent md:border-0 md:shadow-none"
+          bodyClassName="p-3.5 sm:p-4 md:p-0 space-y-3"
+        >
+          <div className="hidden md:flex items-center justify-between">
             <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
               <FolderKanban className="w-4 h-4 text-indigo-500" />
               我的投资组合（同标的合并统一核算）
@@ -340,7 +366,7 @@ export default function AssetsPage() {
               ))}
             </div>
           )}
-        </div>
+        </MobileSection>
       )}
 
       {/* 单个资产卡片网格 */}

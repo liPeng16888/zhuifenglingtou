@@ -16,6 +16,7 @@ import type { Asset, AssetType, BacktestResponse } from "@/lib/types";
 import { ASSET_TYPE_META, fmtCNY, fmtPct } from "@/lib/format";
 import { useAppTheme } from "@/components/ThemeProvider";
 import { EChartBox } from "@/components/EChartBox";
+import { MobileSection } from "@/components/MobileSection";
 
 interface PortfolioRow {
   code: string;
@@ -236,15 +237,17 @@ export default function BacktestPage() {
     return {
       tooltip: {
         trigger: "axis",
+        confine: true,
         backgroundColor: dark ? "#0f172a" : "#ffffff",
         borderColor: dark ? "#334155" : "#e2e8f0",
         textStyle: { color: dark ? "#f8fafc" : "#0f172a", fontSize: 12 },
       },
       legend: {
         top: 0,
+        type: "scroll",
         textStyle: { color: dark ? "#94a3b8" : "#64748b", fontSize: 11 },
       },
-      grid: { top: 44, right: 20, bottom: 28, left: 60 },
+      grid: { top: 44, right: 12, bottom: 28, left: 48 },
       xAxis: {
         type: "category",
         data: dates,
@@ -273,11 +276,12 @@ export default function BacktestPage() {
     return {
       tooltip: {
         trigger: "axis",
+        confine: true,
         backgroundColor: dark ? "#0f172a" : "#ffffff",
         borderColor: dark ? "#334155" : "#e2e8f0",
         textStyle: { color: dark ? "#f8fafc" : "#0f172a", fontSize: 12 },
       },
-      grid: { top: 18, right: 20, bottom: 26, left: 52 },
+      grid: { top: 18, right: 12, bottom: 26, left: 44 },
       xAxis: {
         type: "category",
         data: dates,
@@ -305,10 +309,10 @@ export default function BacktestPage() {
   }, [result, dark]);
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div className="space-y-4 sm:space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
             多产品历史回测实验室
           </h1>
           <p className="text-xs text-slate-500 mt-1">
@@ -318,7 +322,7 @@ export default function BacktestPage() {
         <button
           onClick={handleRun}
           disabled={running}
-          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-2xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm shadow-indigo-500/25 cursor-pointer disabled:opacity-60 w-fit"
+          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-2xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm shadow-indigo-500/25 cursor-pointer disabled:opacity-60 w-full sm:w-fit active:scale-[0.98]"
         >
           {running ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
           {running ? "拉取历史数据并回测..." : "开始历史回测"}
@@ -326,31 +330,39 @@ export default function BacktestPage() {
       </div>
 
       {/* 快捷模板栏 */}
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs font-medium text-slate-400 mr-1">快捷组合模板：</span>
+      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0">
+        <span className="text-xs font-medium text-slate-400 shrink-0">快捷模板：</span>
         {PRESETS.map((p) => (
           <button
             key={p.name}
             onClick={() => setItems(p.items)}
-            className="px-3 py-1.5 rounded-xl text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 hover:border-indigo-400 transition-colors cursor-pointer"
+            className="px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap shrink-0 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 hover:border-indigo-400 transition-colors cursor-pointer"
           >
             {p.name}
           </button>
         ))}
         <button
           onClick={importMyPortfolio}
-          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 cursor-pointer"
+          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 cursor-pointer"
         >
           <Download className="w-3.5 h-3.5" />
           导入我的当前持仓
         </button>
       </div>
 
-      {/* 参数配置区 */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+      {/* 参数配置区（手机端可折叠，避免配置区占满两屏） */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-3.5 sm:gap-5">
         {/* 左侧：组合标的与权重 */}
-        <div className="xl:col-span-6 glass-card rounded-3xl p-5 space-y-4">
-          <div className="flex items-center justify-between">
+        <MobileSection
+          title="回测资产组合"
+          summary={`已选 ${items.length} 只标的 · 权重合计 ${weightSum.toFixed(0)}%`}
+          icon={<FlaskConical className="w-3.5 h-3.5 text-indigo-500" />}
+          defaultOpen={true}
+          breakpoint="xl"
+          className="xl:col-span-6 glass-card rounded-3xl"
+          bodyClassName="p-4 sm:p-5 space-y-4"
+        >
+          <div className="hidden xl:flex items-center justify-between">
             <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
               <FlaskConical className="w-4 h-4 text-indigo-500" />
               回测资产组合
@@ -394,62 +406,76 @@ export default function BacktestPage() {
               return (
                 <div
                   key={`${row.code}-${idx}`}
-                  className="flex items-center gap-2.5 p-2.5 rounded-2xl bg-slate-50/80 dark:bg-slate-900/70 border border-slate-100 dark:border-slate-800"
+                  className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-2.5 p-3 sm:p-2.5 rounded-2xl bg-slate-50/80 dark:bg-slate-900/70 border border-slate-100 dark:border-slate-800"
                 >
-                  <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-semibold shrink-0 ${meta.bg}`}>
-                    {meta.short}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-xs font-semibold truncate">{row.name}</div>
-                    <div className="text-[10px] text-slate-400 font-mono">{row.code}</div>
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-semibold shrink-0 ${meta.bg}`}>
+                      {meta.short}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold truncate">{row.name}</div>
+                      <div className="text-[10px] text-slate-400 font-mono">{row.code}</div>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1 text-xs">
-                    <span className="text-[10px] text-slate-400">占比</span>
-                    <input
-                      type="number"
-                      min="1"
-                      max="100"
-                      value={row.weight}
-                      onChange={(e) =>
-                        setItems((prev) =>
-                          prev.map((x, i) => (i === idx ? { ...x, weight: parseFloat(e.target.value) || 0 } : x))
-                        )
-                      }
-                      className="w-14 text-right rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-1.5 py-1 text-xs font-bold tabular-nums"
-                    />
-                    <span className="text-slate-400">%</span>
+                  <div className="flex items-center justify-between sm:justify-end gap-2 pt-1.5 sm:pt-0 border-t sm:border-t-0 border-slate-200/60 dark:border-slate-800/70">
+                    <div className="flex items-center gap-1 text-xs">
+                      <span className="text-[10px] text-slate-400">占比</span>
+                      <input
+                        type="number"
+                        min="1"
+                        max="100"
+                        value={row.weight}
+                        onChange={(e) =>
+                          setItems((prev) =>
+                            prev.map((x, i) => (i === idx ? { ...x, weight: parseFloat(e.target.value) || 0 } : x))
+                          )
+                        }
+                        className="w-14 text-right rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-1.5 py-1 text-xs font-bold tabular-nums"
+                      />
+                      <span className="text-slate-400">%</span>
+                    </div>
+                    <div className="flex items-center gap-1 text-xs">
+                      <span className="text-[10px] text-slate-400">费率</span>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={row.fee_rate}
+                        onChange={(e) =>
+                          setItems((prev) =>
+                            prev.map((x, i) => (i === idx ? { ...x, fee_rate: parseFloat(e.target.value) || 0 } : x))
+                          )
+                        }
+                        className="w-14 text-right rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-1.5 py-1 text-xs tabular-nums"
+                      />
+                      <span className="text-slate-400">%</span>
+                    </div>
+                    <button
+                      onClick={() => setItems((prev) => prev.filter((_, i) => i !== idx))}
+                      className="p-1.5 text-slate-400 hover:text-rose-500 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
-                  <div className="flex items-center gap-1 text-xs">
-                    <span className="text-[10px] text-slate-400">费率</span>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      value={row.fee_rate}
-                      onChange={(e) =>
-                        setItems((prev) =>
-                          prev.map((x, i) => (i === idx ? { ...x, fee_rate: parseFloat(e.target.value) || 0 } : x))
-                        )
-                      }
-                      className="w-14 text-right rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-1.5 py-1 text-xs tabular-nums"
-                    />
-                    <span className="text-slate-400">%</span>
-                  </div>
-                  <button
-                    onClick={() => setItems((prev) => prev.filter((_, i) => i !== idx))}
-                    className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
                 </div>
               );
             })}
           </div>
-        </div>
+        </MobileSection>
 
-        {/* 右侧：投资方式与再平衡参数 */}
-        <div className="xl:col-span-6 glass-card rounded-3xl p-5 space-y-4">
-          <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+        {/* 右侧：投资方式与再平衡参数（手机端默认折叠） */}
+        <MobileSection
+          title="投资方式与再平衡规则"
+          summary={`${
+            strategy === "dca" ? "定期定投" : strategy === "smart_dca" ? "均线智能定投" : "一次性投入"
+          } · ${startDate} ~ ${endDate}`}
+          icon={<Sparkles className="w-3.5 h-3.5 text-indigo-500" />}
+          defaultOpen={false}
+          breakpoint="xl"
+          className="xl:col-span-6 glass-card rounded-3xl"
+          bodyClassName="p-4 sm:p-5 space-y-4"
+        >
+          <h2 className="hidden xl:flex text-sm font-bold text-slate-900 dark:text-white items-center gap-1.5">
             <Sparkles className="w-4 h-4 text-indigo-500" />
             投资方式与再平衡规则
           </h2>
@@ -576,7 +602,7 @@ export default function BacktestPage() {
             />
             <span>自动叠加对比「普通定投(不调仓)」「均线智能定投」「一次性投入」曲线</span>
           </label>
-        </div>
+        </MobileSection>
       </div>
 
       {/* 回测结果可视化报告 */}
@@ -652,9 +678,17 @@ export default function BacktestPage() {
           </div>
 
           {/* 收益曲线 + 回撤曲线 */}
-          <div className="glass-card rounded-3xl p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">多策略历史收益对比曲线</h3>
+          <MobileSection
+            title="多策略历史收益对比曲线"
+            summary="累计收益走势与历史回撤深度图"
+            icon={<Sparkles className="w-3.5 h-3.5 text-indigo-500" />}
+            defaultOpen={true}
+            breakpoint="lg"
+            className="glass-card rounded-3xl"
+            bodyClassName="p-4 sm:p-5 space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="hidden lg:block text-sm font-bold text-slate-900 dark:text-white">多策略历史收益对比曲线</h3>
               <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl text-xs">
                 <button
                   onClick={() => setChartMode("return")}
@@ -674,56 +708,125 @@ export default function BacktestPage() {
                 </button>
               </div>
             </div>
-            <EChartBox option={equityOption} height={320} />
+            <EChartBox option={equityOption} height={300} />
 
             <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
               <div className="text-xs font-semibold text-slate-500 mb-1">主策略历史回撤深度 (Underwater Drawdown)</div>
               <EChartBox option={ddOption} height={150} />
             </div>
-          </div>
+          </MobileSection>
 
           {/* 多策略对比表 + 单标的贡献拆解 */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-            <div className="lg:col-span-7 glass-card rounded-3xl p-5 overflow-x-auto">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-3">投资方式横向量化对比</h3>
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-slate-100 dark:border-slate-800 text-[11px] text-slate-400">
-                    <th className="pb-2 pr-2">策略方案</th>
-                    <th className="pb-2 px-2 text-right">总投入</th>
-                    <th className="pb-2 px-2 text-right">期末市值</th>
-                    <th className="pb-2 px-2 text-right">累计收益</th>
-                    <th className="pb-2 px-2 text-right">XIRR</th>
-                    <th className="pb-2 px-2 text-right">最大回撤</th>
-                    <th className="pb-2 pl-2 text-right">夏普</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100/80 dark:divide-slate-800/70 tabular-nums">
-                  {[result.primary, ...result.comparisons].map((st, idx) => (
-                    <tr key={st.label} className={idx === 0 ? "bg-indigo-50/40 dark:bg-indigo-500/5 font-semibold" : ""}>
-                      <td className="py-2.5 pr-2">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 sm:gap-5">
+            <MobileSection
+              title="投资方式横向量化对比"
+              summary={`共 ${1 + result.comparisons.length} 套策略对比`}
+              icon={<FlaskConical className="w-3.5 h-3.5 text-indigo-500" />}
+              defaultOpen={false}
+              breakpoint="lg"
+              className="lg:col-span-7 glass-card rounded-3xl"
+              bodyClassName="p-4 sm:p-5"
+            >
+              <h3 className="hidden lg:block text-sm font-bold text-slate-900 dark:text-white mb-3">投资方式横向量化对比</h3>
+              {/* 手机端策略对比卡片 (< md) */}
+              <div className="md:hidden space-y-2.5 text-xs tabular-nums">
+                {[result.primary, ...result.comparisons].map((st, idx) => (
+                  <div
+                    key={st.label}
+                    className={`p-3 rounded-2xl border space-y-2 ${
+                      idx === 0
+                        ? "bg-indigo-50/50 dark:bg-indigo-500/10 border-indigo-200/70 dark:border-indigo-500/25"
+                        : "bg-slate-50/80 dark:bg-slate-900/60 border-slate-100 dark:border-slate-800"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5 truncate">
                         <span
-                          className="inline-block w-2 h-2 rounded-full mr-1.5"
+                          className="inline-block w-2 h-2 rounded-full shrink-0"
                           style={{ backgroundColor: STRATEGY_COLORS[idx % STRATEGY_COLORS.length] }}
                         />
                         {st.label}
-                      </td>
-                      <td className="py-2.5 px-2 text-right">{fmtCNY(st.metrics.total_invested, 0)}</td>
-                      <td className="py-2.5 px-2 text-right">{fmtCNY(st.metrics.final_value, 0)}</td>
-                      <td className="py-2.5 px-2 text-right">{fmtPct(st.metrics.total_return_pct)}</td>
-                      <td className="py-2.5 px-2 text-right">
-                        {st.metrics.xirr_pct != null ? fmtPct(st.metrics.xirr_pct) : "--"}
-                      </td>
-                      <td className="py-2.5 px-2 text-right text-rose-500">{fmtPct(st.metrics.max_drawdown_pct, false)}</td>
-                      <td className="py-2.5 pl-2 text-right">{st.metrics.sharpe_ratio.toFixed(2)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                      </span>
+                      <span className="font-bold text-indigo-600 dark:text-indigo-400 shrink-0">
+                        {fmtPct(st.metrics.total_return_pct)}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 text-[11px]">
+                      <div>
+                        <span className="text-slate-400 block">期末/投入</span>
+                        <strong className="text-slate-800 dark:text-slate-200">
+                          {fmtCNY(st.metrics.final_value, 0)}
+                        </strong>
+                        <span className="text-[10px] text-slate-400 block">
+                          投 {fmtCNY(st.metrics.total_invested, 0)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-400 block">XIRR / 夏普</span>
+                        <strong className="text-slate-800 dark:text-slate-200">
+                          {st.metrics.xirr_pct != null ? fmtPct(st.metrics.xirr_pct) : "--"}
+                        </strong>
+                        <span className="text-[10px] text-slate-400 block">
+                          夏普 {st.metrics.sharpe_ratio.toFixed(2)}
+                        </span>
+                      </div>
+                      <div className="text-right">
+                        <span className="text-slate-400 block">最大回撤</span>
+                        <strong className="text-rose-500">{fmtPct(st.metrics.max_drawdown_pct, false)}</strong>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
 
-            <div className="lg:col-span-5 glass-card rounded-3xl p-5 overflow-x-auto">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-3">各产品区间贡献拆解</h3>
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-100 dark:border-slate-800 text-[11px] text-slate-400">
+                      <th className="pb-2 pr-2">策略方案</th>
+                      <th className="pb-2 px-2 text-right">总投入</th>
+                      <th className="pb-2 px-2 text-right">期末市值</th>
+                      <th className="pb-2 px-2 text-right">累计收益</th>
+                      <th className="pb-2 px-2 text-right">XIRR</th>
+                      <th className="pb-2 px-2 text-right">最大回撤</th>
+                      <th className="pb-2 pl-2 text-right">夏普</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100/80 dark:divide-slate-800/70 tabular-nums">
+                    {[result.primary, ...result.comparisons].map((st, idx) => (
+                      <tr key={st.label} className={idx === 0 ? "bg-indigo-50/40 dark:bg-indigo-500/5 font-semibold" : ""}>
+                        <td className="py-2.5 pr-2">
+                          <span
+                            className="inline-block w-2 h-2 rounded-full mr-1.5"
+                            style={{ backgroundColor: STRATEGY_COLORS[idx % STRATEGY_COLORS.length] }}
+                          />
+                          {st.label}
+                        </td>
+                        <td className="py-2.5 px-2 text-right">{fmtCNY(st.metrics.total_invested, 0)}</td>
+                        <td className="py-2.5 px-2 text-right">{fmtCNY(st.metrics.final_value, 0)}</td>
+                        <td className="py-2.5 px-2 text-right">{fmtPct(st.metrics.total_return_pct)}</td>
+                        <td className="py-2.5 px-2 text-right">
+                          {st.metrics.xirr_pct != null ? fmtPct(st.metrics.xirr_pct) : "--"}
+                        </td>
+                        <td className="py-2.5 px-2 text-right text-rose-500">{fmtPct(st.metrics.max_drawdown_pct, false)}</td>
+                        <td className="py-2.5 pl-2 text-right">{st.metrics.sharpe_ratio.toFixed(2)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </MobileSection>
+
+            <MobileSection
+              title="各产品区间贡献拆解"
+              summary={`共 ${result.primary.breakdown.length} 只标的期末占比与涨跌`}
+              icon={<Sparkles className="w-3.5 h-3.5 text-emerald-500" />}
+              defaultOpen={false}
+              breakpoint="lg"
+              className="lg:col-span-5 glass-card rounded-3xl"
+              bodyClassName="p-4 sm:p-5 overflow-x-auto"
+            >
+              <h3 className="hidden lg:block text-sm font-bold text-slate-900 dark:text-white mb-3">各产品区间贡献拆解</h3>
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-slate-100 dark:border-slate-800 text-[11px] text-slate-400">
@@ -749,7 +852,7 @@ export default function BacktestPage() {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </MobileSection>
           </div>
         </div>
       )}

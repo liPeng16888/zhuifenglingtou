@@ -27,6 +27,7 @@ import { useAppTheme } from "@/components/ThemeProvider";
 import { MonitorRuleModal } from "@/components/MonitorRuleModal";
 import { GroupedRuleList } from "@/components/GroupedRuleList";
 import { AssetGroupModal } from "@/components/AssetGroupModal";
+import { MobileSection } from "@/components/MobileSection";
 
 export default function RebalancePage() {
   const { toast } = useAppTheme();
@@ -306,10 +307,10 @@ export default function RebalancePage() {
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div className="space-y-4 sm:space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
             智能调仓与规则引擎
           </h1>
           <p className="text-xs text-slate-500 mt-1">
@@ -319,7 +320,7 @@ export default function RebalancePage() {
         <button
           onClick={handleEvaluateRules}
           disabled={evaluating}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm shadow-indigo-500/20 cursor-pointer disabled:opacity-60 w-fit"
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm shadow-indigo-500/20 cursor-pointer disabled:opacity-60 w-full sm:w-fit active:scale-[0.98]"
         >
           <BellRing className={`w-3.5 h-3.5 ${evaluating ? "animate-bounce" : ""}`} />
           {evaluating ? "规则巡检中..." : "立即巡检规则并推送提醒"}
@@ -327,10 +328,31 @@ export default function RebalancePage() {
       </div>
 
       {/* 上半部分：目标权重编辑（支持合并同品种） + 调仓方案测算 */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-        {/* 左侧：目标资产配比规划 */}
-        <div className="xl:col-span-5 glass-card rounded-3xl p-5 space-y-4">
-          <div className="flex items-start justify-between gap-2">
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-3.5 sm:gap-5">
+        {/* 左侧：目标资产配比规划（手机端默认折叠，需要调整配比时点开） */}
+        <MobileSection
+          title="目标资产配比规划"
+          summary={`合计 ${weightSum.toFixed(1)}% · ${
+            visibleGroups.length > 0 ? `${visibleGroups.length} 合并组 + ` : ""
+          }${plannedAssets.length} 单品${totalPendingDrip > 0 ? ` · 待滴灌 ${fmtCNY(totalPendingDrip, 0)}` : ""}`}
+          icon={<Scale className="w-3.5 h-3.5 text-indigo-500" />}
+          badge={
+            <span
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
+                Math.abs(weightSum - 100) < 0.1
+                  ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300"
+                  : "bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"
+              }`}
+            >
+              {weightSum.toFixed(0)}%
+            </span>
+          }
+          defaultOpen={false}
+          breakpoint="xl"
+          className="xl:col-span-5 glass-card rounded-3xl"
+          bodyClassName="p-4 sm:p-5 space-y-4"
+        >
+          <div className="hidden xl:flex items-start justify-between gap-2">
             <div>
               <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                 <Scale className="w-4 h-4 text-indigo-500" />
@@ -575,13 +597,23 @@ export default function RebalancePage() {
             <Save className="w-3.5 h-3.5" />
             {savingWeights ? "保存中..." : "保存目标配比并更新测算"}
           </button>
-        </div>
+        </MobileSection>
 
-        {/* 右侧：调仓执行方案测算器 */}
-        <div className="xl:col-span-7 glass-card rounded-3xl p-5 flex flex-col justify-between gap-4">
+        {/* 右侧：调仓执行方案测算器（手机端默认展开且可折叠） */}
+        <MobileSection
+          title="调仓建议单测算"
+          summary={`${mode === "cashflow" ? `增量定投 ¥${cashAmount || 0}` : "存量卖高买低"} · ${
+            (plan?.actions || []).filter((a) => a.action !== "hold").length
+          } 笔操作建议`}
+          icon={<Sparkles className="w-3.5 h-3.5 text-indigo-500" />}
+          defaultOpen={true}
+          breakpoint="xl"
+          className="xl:col-span-7 glass-card rounded-3xl"
+          bodyClassName="p-4 sm:p-5 flex flex-col justify-between gap-4"
+        >
           <div className="space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
+              <div className="hidden xl:block">
                 <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                   <Sparkles className="w-4 h-4 text-indigo-500" />
                   调仓建议单测算
@@ -592,10 +624,10 @@ export default function RebalancePage() {
                     : "自动考虑基金单日限购额度、场内溢价风险与交易手续费"}
                 </p>
               </div>
-              <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-2xl w-fit shrink-0">
+              <div className="grid grid-cols-2 sm:flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-2xl w-full sm:w-fit shrink-0">
                 <button
                   onClick={() => setMode("cashflow")}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
+                  className={`px-3 py-2 sm:py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
                     mode === "cashflow"
                       ? "bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs"
                       : "text-slate-500"
@@ -605,7 +637,7 @@ export default function RebalancePage() {
                 </button>
                 <button
                   onClick={() => setMode("full")}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
+                  className={`px-3 py-2 sm:py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
                     mode === "full"
                       ? "bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs"
                       : "text-slate-500"
@@ -646,7 +678,121 @@ export default function RebalancePage() {
               </div>
             )}
 
-            <div className="overflow-x-auto">
+            {/* 手机端调仓建议单卡片列表 (< md) */}
+            <div className="md:hidden space-y-2.5">
+              {(plan?.actions || []).map((act) => {
+                const isGroup = act.item_type === "group";
+                return (
+                  <div
+                    key={isGroup ? `m-g-${act.group_id}` : `m-a-${act.asset_id}`}
+                    className="p-3.5 rounded-2xl bg-slate-50/85 dark:bg-slate-900/70 border border-slate-100 dark:border-slate-800 space-y-2.5 text-xs"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {isGroup && (
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: act.color || "#4F46E5" }}
+                            />
+                          )}
+                          <span className="font-bold text-slate-900 dark:text-white">{act.name}</span>
+                          {isGroup && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-300">
+                              {act.code}
+                            </span>
+                          )}
+                        </div>
+                        {!isGroup && (
+                          <div className="text-[11px] text-slate-400 font-mono mt-0.5">{act.code}</div>
+                        )}
+                      </div>
+                      <div className="shrink-0">
+                        {act.action === "buy" && (
+                          <span className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                            买入补配
+                          </span>
+                        )}
+                        {act.action === "sell" && (
+                          <span className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+                            卖出止盈
+                          </span>
+                        )}
+                        {act.action === "hold" && (
+                          <span className="inline-block px-2.5 py-0.5 rounded-full text-[11px] bg-slate-100 text-slate-500 dark:bg-slate-800">
+                            持有不动
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 rounded-xl bg-white/85 dark:bg-slate-950/60 border border-slate-200/50 dark:border-slate-800/70 p-2.5 tabular-nums">
+                      <div>
+                        <div className="text-[10px] text-slate-400">当前 → 目标</div>
+                        <div className="font-semibold text-slate-800 dark:text-slate-200 mt-0.5">
+                          {act.current_weight.toFixed(1)}% → {act.target_weight.toFixed(1)}%
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-slate-400">建议金额</div>
+                        <div className="font-bold text-slate-900 dark:text-white mt-0.5">
+                          {act.trade_amount > 0 ? fmtCNY(act.trade_amount) : "--"}
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <div className="text-[10px] text-slate-400">调后占比</div>
+                        <div className="font-bold text-indigo-600 dark:text-indigo-400 mt-0.5">
+                          {act.post_weight.toFixed(1)}%
+                        </div>
+                      </div>
+                    </div>
+
+                    {act.trade_amount > 0 && (
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        约 {fmtShares(act.estimated_shares, act.asset_type === "group" ? "otc_fund" : act.asset_type)}{" "}
+                        {getShareUnit(act.asset_type === "group" ? "otc_fund" : act.asset_type, act.code)} · 预估费{" "}
+                        {fmtCNY(act.estimated_fee)}
+                        {act.action === "buy" && act.estimated_drip_days ? (
+                          <span className="text-amber-600 dark:text-amber-400 ml-1.5">
+                            (需分 {act.estimated_drip_days} 天滴灌)
+                          </span>
+                        ) : null}
+                      </div>
+                    )}
+
+                    {plan?.include_drip_budget && (act.pending_drip_amount ?? 0) > 0 && (
+                      <div className="text-[11px] text-sky-600 dark:text-sky-400 tabular-nums">
+                        已含待滴灌预算 {fmtCNY(act.pending_drip_amount, 0)}
+                      </div>
+                    )}
+
+                    {isGroup && act.action !== "hold" && act.recommended_member_name && (
+                      <div className="text-[11px] text-indigo-600 dark:text-indigo-300">
+                        推荐执行：{act.recommended_member_name}
+                      </div>
+                    )}
+
+                    {act.risk_note && (
+                      <div className="text-[11px] text-rose-500">{act.risk_note}</div>
+                    )}
+
+                    {act.action === "buy" && act.trade_amount > 0 && act.asset_id > 0 && (
+                      <button
+                        type="button"
+                        disabled={addingDripId === act.asset_id}
+                        onClick={() => handleAddDripBudget(act.asset_id, act.trade_amount)}
+                        className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-semibold bg-sky-50 hover:bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300 border border-sky-200/80 dark:border-sky-500/30 cursor-pointer disabled:opacity-50"
+                      >
+                        <Droplets className="w-3.5 h-3.5" />
+                        {addingDripId === act.asset_id ? "记入中..." : "+ 将此金额计入待滴灌预算"}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-slate-100 dark:border-slate-800 text-[11px] text-slate-400 whitespace-nowrap">
@@ -790,19 +936,32 @@ export default function RebalancePage() {
             <button
               onClick={handleExecutePlan}
               disabled={executing}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs cursor-pointer disabled:opacity-50"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 sm:py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs cursor-pointer disabled:opacity-50 active:scale-[0.98]"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
               {executing ? "记账中..." : "按此方案一键记入流水"}
             </button>
           </div>
-        </div>
+        </MobileSection>
       </div>
 
-      {/* 下半部分：按大类分组展示的调仓与监控提醒规则（仅展示已创建的分类） */}
-      <div className="glass-card rounded-3xl p-5 space-y-4">
+      {/* 下半部分：按大类分组展示的调仓与监控提醒规则（手机端默认折叠） */}
+      <MobileSection
+        title="调仓与监控提醒规则"
+        summary={`共 ${rules.length} 条规则 · ${rules.filter((r) => r.enabled).length} 条启用`}
+        icon={<BellRing className="w-3.5 h-3.5 text-amber-500" />}
+        badge={
+          <span className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 tabular-nums">
+            {rules.length}
+          </span>
+        }
+        defaultOpen={false}
+        breakpoint="lg"
+        className="glass-card rounded-3xl"
+        bodyClassName="p-4 sm:p-5 space-y-4"
+      >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
+          <div className="hidden lg:block">
             <h2 className="text-sm font-bold text-slate-900 dark:text-white">
               调仓与监控提醒规则（共 {rules.length} 条）
             </h2>
@@ -812,7 +971,7 @@ export default function RebalancePage() {
           </div>
           <button
             onClick={() => openCreateRule("weight_deviation")}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 dark:bg-indigo-600 text-white cursor-pointer w-fit"
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 dark:bg-indigo-600 text-white cursor-pointer w-full sm:w-fit"
           >
             <Plus className="w-3.5 h-3.5" />
             新增规则
@@ -828,7 +987,7 @@ export default function RebalancePage() {
           onEditRule={openEditRule}
           onQuickAddCategory={openCreateRule}
         />
-      </div>
+      </MobileSection>
 
       {/* 合并同品种弹窗 */}
       <AssetGroupModal

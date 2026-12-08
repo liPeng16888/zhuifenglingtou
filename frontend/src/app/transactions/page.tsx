@@ -8,6 +8,7 @@ import { fmtCNY, fmtDateTime, fmtShares, TX_TYPE_LABELS } from "@/lib/format";
 import { useAppTheme } from "@/components/ThemeProvider";
 import { TransactionModal } from "@/components/TransactionModal";
 import { InitialHoldingModal } from "@/components/InitialHoldingModal";
+import { MobileSection } from "@/components/MobileSection";
 
 export default function TransactionsPage() {
   const { toast } = useAppTheme();
@@ -179,35 +180,35 @@ export default function TransactionsPage() {
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div className="space-y-4 sm:space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
             定投流水
           </h1>
           <p className="text-xs text-slate-500 mt-1">
             完整记录每一笔定投、加仓、调仓与分红，自动核算加权持仓成本与年化 XIRR
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
           <button
             onClick={handleRunDueDca}
             disabled={runningDca}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-2xl text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:border-indigo-300 cursor-pointer disabled:opacity-60"
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-2xl text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:border-indigo-300 cursor-pointer disabled:opacity-60 active:scale-[0.98]"
           >
-            <CalendarClock className="w-3.5 h-3.5 text-indigo-500" />
-            {runningDca ? "检测中..." : "执行今日到期定投"}
+            <CalendarClock className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+            <span className="truncate">{runningDca ? "检测中..." : "执行到期定投"}</span>
           </button>
           <button
             onClick={() => setInitModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-2xl text-xs font-semibold bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-500/25 hover:bg-emerald-100 cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-2xl text-xs font-semibold bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-500/25 hover:bg-emerald-100 cursor-pointer active:scale-[0.98]"
           >
-            <ClipboardCheck className="w-3.5 h-3.5" />
-            期初持仓批量导入
+            <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">期初批量导入</span>
           </button>
           <button
             onClick={() => setModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm shadow-indigo-500/20 cursor-pointer"
+            className="col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm shadow-indigo-500/20 cursor-pointer active:scale-[0.98]"
           >
             <Plus className="w-4 h-4" />
             记一笔交易
@@ -215,27 +216,37 @@ export default function TransactionsPage() {
         </div>
       </div>
 
-      {/* 统计概览 */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="glass-card rounded-3xl p-4">
-          <div className="text-xs text-slate-400">累计投入总额</div>
-          <div className="text-xl font-bold tabular-nums mt-1.5">{fmtCNY(stats.buySum)}</div>
-        </div>
-        <div className="glass-card rounded-3xl p-4">
-          <div className="text-xs text-slate-400">累计卖出回笼</div>
-          <div className="text-xl font-bold tabular-nums mt-1.5">{fmtCNY(stats.sellSum)}</div>
-        </div>
-        <div className="glass-card rounded-3xl p-4">
-          <div className="text-xs text-slate-400">累计交易手续费</div>
-          <div className="text-xl font-bold tabular-nums mt-1.5 text-amber-600 dark:text-amber-400">
-            {fmtCNY(stats.feeSum)}
+      {/* 统计概览（手机端折叠栏，一行速览核心汇总，点开看 4 项明细） */}
+      <MobileSection
+        title="资金投入与费用统计"
+        summary={`投入 ${fmtCNY(stats.buySum, 0)} · 手续费 ${fmtCNY(stats.feeSum)} · ${stats.count} 笔`}
+        icon={<Filter className="w-3.5 h-3.5 text-indigo-500" />}
+        defaultOpen={false}
+        breakpoint="md"
+        className="glass-card rounded-3xl md:bg-transparent md:border-0 md:shadow-none"
+        bodyClassName="p-3.5 md:p-0"
+      >
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          <div className="glass-card rounded-2xl sm:rounded-3xl p-3.5 sm:p-4">
+            <div className="text-[11px] sm:text-xs text-slate-400">累计投入总额</div>
+            <div className="text-lg sm:text-xl font-bold tabular-nums mt-1 sm:mt-1.5 truncate">{fmtCNY(stats.buySum)}</div>
+          </div>
+          <div className="glass-card rounded-2xl sm:rounded-3xl p-3.5 sm:p-4">
+            <div className="text-[11px] sm:text-xs text-slate-400">累计卖出回笼</div>
+            <div className="text-lg sm:text-xl font-bold tabular-nums mt-1 sm:mt-1.5 truncate">{fmtCNY(stats.sellSum)}</div>
+          </div>
+          <div className="glass-card rounded-2xl sm:rounded-3xl p-3.5 sm:p-4">
+            <div className="text-[11px] sm:text-xs text-slate-400">累计交易手续费</div>
+            <div className="text-lg sm:text-xl font-bold tabular-nums mt-1 sm:mt-1.5 text-amber-600 dark:text-amber-400 truncate">
+              {fmtCNY(stats.feeSum)}
+            </div>
+          </div>
+          <div className="glass-card rounded-2xl sm:rounded-3xl p-3.5 sm:p-4">
+            <div className="text-[11px] sm:text-xs text-slate-400">筛选记录笔数</div>
+            <div className="text-lg sm:text-xl font-bold tabular-nums mt-1 sm:mt-1.5">{stats.count} 笔</div>
           </div>
         </div>
-        <div className="glass-card rounded-3xl p-4">
-          <div className="text-xs text-slate-400">筛选记录笔数</div>
-          <div className="text-xl font-bold tabular-nums mt-1.5">{stats.count} 笔</div>
-        </div>
-      </div>
+      </MobileSection>
 
       {/* 在途/待确认资金提醒横幅 */}
       {stats.pendingCount > 0 && (
@@ -262,16 +273,16 @@ export default function TransactionsPage() {
         </div>
       )}
 
-      {/* 筛选栏 + 流水表 */}
-      <div className="glass-card rounded-3xl p-5 space-y-4">
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500">
+      {/* 筛选栏 + 流水表（手机端卡片 + PC端表格） */}
+      <div className="glass-card rounded-3xl p-4 sm:p-5 space-y-4">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2.5 sm:gap-3">
+          <span className="hidden sm:inline-flex items-center gap-1.5 text-xs font-medium text-slate-500">
             <Filter className="w-3.5 h-3.5" /> 筛选
           </span>
           <select
             value={filterAsset}
             onChange={(e) => setFilterAsset(e.target.value)}
-            className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-1.5 text-xs outline-none focus:border-indigo-500"
+            className="w-full sm:w-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 sm:py-1.5 text-xs outline-none focus:border-indigo-500"
           >
             <option value="all">全部标的</option>
             {assets.map((a) => (
@@ -283,7 +294,7 @@ export default function TransactionsPage() {
           <select
             value={filterType}
             onChange={(e) => setFilterType(e.target.value)}
-            className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-1.5 text-xs outline-none focus:border-indigo-500"
+            className="w-full sm:w-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 sm:py-1.5 text-xs outline-none focus:border-indigo-500"
           >
             <option value="all">全部类型</option>
             {Object.entries(TX_TYPE_LABELS).map(([k, v]) => (
@@ -294,7 +305,231 @@ export default function TransactionsPage() {
           </select>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* 手机端流水卡片列表 (< md) */}
+        <div className="md:hidden space-y-2.5">
+          {loading ? (
+            <div className="py-10 text-center text-xs text-slate-400">加载中...</div>
+          ) : filtered.length === 0 ? (
+            <div className="py-10 text-center text-xs text-slate-400">暂无交易流水</div>
+          ) : (
+            filtered.map((tx) => {
+              const badge = TX_TYPE_LABELS[tx.tx_type] || {
+                label: tx.tx_type,
+                badge: "bg-slate-100 text-slate-600",
+              };
+              const isPending = tx.status === "pending";
+              const isConfirming = confirmingId === tx.id;
+              const isEditing = editingId === tx.id;
+              return (
+                <div
+                  key={tx.id}
+                  className={`p-3.5 rounded-2xl border space-y-2.5 text-xs ${
+                    isPending
+                      ? "bg-amber-50/50 dark:bg-amber-500/8 border-amber-200/70 dark:border-amber-500/25"
+                      : "bg-slate-50/80 dark:bg-slate-900/60 border-slate-100 dark:border-slate-800"
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-semibold shrink-0 ${badge.badge}`}>
+                          {badge.label}
+                        </span>
+                        {isPending && (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300">
+                            <Clock className="w-2.5 h-2.5" />
+                            在途待确认
+                          </span>
+                        )}
+                      </div>
+                      <div className="font-bold text-slate-900 dark:text-white mt-1 truncate">
+                        {tx.asset_name}
+                      </div>
+                      <div className="text-[11px] text-slate-400 font-mono tabular-nums mt-0.5">
+                        {tx.asset_code} · {fmtDateTime(tx.tx_date)}
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0 tabular-nums">
+                      <div className="text-sm font-bold text-slate-900 dark:text-white">
+                        {fmtCNY(tx.amount)}
+                      </div>
+                      <div className="text-[10px] text-slate-400 mt-0.5">
+                        手续费 {fmtCNY(tx.fee)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 价格与份额概览 */}
+                  <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 tabular-nums bg-white/80 dark:bg-slate-950/60 rounded-xl px-3 py-2 border border-slate-200/50 dark:border-slate-800/70">
+                    <span>
+                      单价：
+                      <strong className="text-slate-800 dark:text-slate-200">
+                        {isPending ? "待公布" : `¥${tx.price.toFixed(4)}`}
+                      </strong>
+                    </span>
+                    <span>
+                      份额：
+                      <strong className="text-slate-800 dark:text-slate-200">
+                        {isPending ? "待折算" : fmtShares(tx.shares, tx.asset_type)}
+                      </strong>
+                    </span>
+                  </div>
+
+                  {isPending && tx.confirm_nav_date && (
+                    <div className="text-[11px] text-amber-600 dark:text-amber-400 tabular-nums">
+                      待 {tx.confirm_nav_date} 净值公布后自动折算
+                    </div>
+                  )}
+
+                  {tx.note && (
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 break-words">
+                      备注：{tx.note}
+                    </div>
+                  )}
+
+                  {/* 手机端展开式确认份额表单 */}
+                  {isConfirming && (
+                    <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-500/10 border border-emerald-200/70 dark:border-emerald-500/25 space-y-2.5">
+                      <div className="grid grid-cols-3 gap-2">
+                        <div>
+                          <label className="block text-[10px] text-slate-500 mb-1">确认净值</label>
+                          <input
+                            type="number"
+                            step="0.0001"
+                            placeholder="净值"
+                            value={confirmPrice}
+                            onChange={(e) => setConfirmPrice(e.target.value)}
+                            className="w-full rounded-lg border border-emerald-400 bg-white dark:bg-slate-950 px-2 py-1.5 text-xs tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-500 mb-1">份额(选填)</label>
+                          <input
+                            type="number"
+                            step="0.0001"
+                            placeholder="份额"
+                            value={confirmShares}
+                            onChange={(e) => setConfirmShares(e.target.value)}
+                            className="w-full rounded-lg border border-emerald-400 bg-white dark:bg-slate-950 px-2 py-1.5 text-xs tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-500 mb-1">手续费</label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            value={confirmFee}
+                            onChange={(e) => setConfirmFee(e.target.value)}
+                            className="w-full rounded-lg border border-emerald-400 bg-white dark:bg-slate-950 px-2 py-1.5 text-xs tabular-nums"
+                          />
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          onClick={() => setConfirmingId(null)}
+                          className="py-2 rounded-xl text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                        >
+                          取消
+                        </button>
+                        <button
+                          onClick={() => submitConfirm(tx.id)}
+                          className="py-2 rounded-xl text-xs font-semibold bg-emerald-600 text-white"
+                        >
+                          提交确认份额
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 手机端展开式编辑表单 */}
+                  {isEditing && (
+                    <div className="p-3 rounded-xl bg-indigo-50/70 dark:bg-indigo-500/10 border border-indigo-200/70 dark:border-indigo-500/25 space-y-2.5">
+                      <div className="grid grid-cols-3 gap-2">
+                        <div>
+                          <label className="block text-[10px] text-slate-500 mb-1">成交单价</label>
+                          <input
+                            type="number"
+                            step="0.0001"
+                            value={editPrice}
+                            onChange={(e) => setEditPrice(e.target.value)}
+                            className="w-full rounded-lg border border-indigo-400 bg-white dark:bg-slate-950 px-2 py-1.5 text-xs tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-500 mb-1">成交金额</label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            value={editAmount}
+                            onChange={(e) => setEditAmount(e.target.value)}
+                            className="w-full rounded-lg border border-indigo-400 bg-white dark:bg-slate-950 px-2 py-1.5 text-xs tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-500 mb-1">手续费</label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            value={editFee}
+                            onChange={(e) => setEditFee(e.target.value)}
+                            className="w-full rounded-lg border border-indigo-400 bg-white dark:bg-slate-950 px-2 py-1.5 text-xs tabular-nums"
+                          />
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          onClick={() => setEditingId(null)}
+                          className="py-2 rounded-xl text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                        >
+                          取消
+                        </button>
+                        <button
+                          onClick={() => saveEdit(tx.id)}
+                          className="py-2 rounded-xl text-xs font-semibold bg-indigo-600 text-white"
+                        >
+                          保存修改
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 底部操作按钮 */}
+                  {!isConfirming && !isEditing && (
+                    <div className="flex items-center justify-end gap-2 pt-1 border-t border-slate-200/60 dark:border-slate-800/70">
+                      {isPending && (
+                        <button
+                          onClick={() => startConfirm(tx)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-500/30"
+                        >
+                          <CheckCircle2 className="w-3 h-3" />
+                          确认份额
+                        </button>
+                      )}
+                      {!isPending && (
+                        <button
+                          onClick={() => startEdit(tx)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          编辑
+                        </button>
+                      )}
+                      <button
+                        onClick={() => handleDelete(tx.id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-medium bg-rose-50/70 dark:bg-rose-500/10 text-rose-600 dark:text-rose-400"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        删除
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-100 dark:border-slate-800 text-[11px] font-medium text-slate-400">

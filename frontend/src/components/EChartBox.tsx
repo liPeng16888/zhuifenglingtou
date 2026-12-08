@@ -19,12 +19,23 @@ export function EChartBox({ option, height = 300, className = "" }: EChartBoxPro
     const chart = echarts.init(el);
     chartRef.current = chart;
 
-    const ro = new ResizeObserver(() => {
-      chart.resize();
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (rect && rect.width > 0 && rect.height > 0) {
+        chart.resize();
+      }
     });
     ro.observe(el);
 
+    const onWinResize = () => {
+      if (el.clientWidth > 0 && el.clientHeight > 0) {
+        chart.resize();
+      }
+    };
+    window.addEventListener("resize", onWinResize);
+
     return () => {
+      window.removeEventListener("resize", onWinResize);
       ro.disconnect();
       chart.dispose();
       chartRef.current = null;

@@ -39,6 +39,7 @@ import { useAppTheme } from "./ThemeProvider";
 import { EChartBox } from "./EChartBox";
 import { MonitorRuleModal } from "./MonitorRuleModal";
 import { InitialHoldingModal } from "./InitialHoldingModal";
+import { MobileSection } from "./MobileSection";
 
 interface AssetDetailDrawerProps {
   asset: Asset | null;
@@ -305,11 +306,12 @@ export function AssetDetailDrawer({
     return {
       tooltip: {
         trigger: "axis",
+        confine: true,
         backgroundColor: dark ? "#0f172a" : "#ffffff",
         borderColor: dark ? "#334155" : "#e2e8f0",
         textStyle: { color: dark ? "#f8fafc" : "#0f172a", fontSize: 12 },
       },
-      grid: { top: 14, right: 12, bottom: 24, left: 48 },
+      grid: { top: 14, right: 24, bottom: 24, left: 48, containLabel: true },
       xAxis: {
         type: "category",
         data: dates,
@@ -367,82 +369,104 @@ export function AssetDetailDrawer({
             animate={{ x: 0 }}
             exit={{ x: "100%" }}
             transition={{ type: "spring", stiffness: 360, damping: 34 }}
-            className="relative w-full max-w-2xl h-full overflow-y-auto bg-white dark:bg-slate-950 border-l border-slate-200/80 dark:border-slate-800 shadow-2xl p-6 flex flex-col gap-5"
+            className="relative w-full max-w-2xl h-full overflow-y-auto overflow-x-hidden bg-white dark:bg-slate-950 border-l border-slate-200/80 dark:border-slate-800 shadow-2xl p-4 sm:p-6 pb-[calc(1.75rem+env(safe-area-inset-bottom,0px))] sm:pb-6 flex flex-col gap-4 sm:gap-5"
           >
             {/* 头部概览 */}
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className={`px-2.5 py-0.5 rounded-lg text-xs font-semibold ${meta.bg}`}>
-                    {meta.label}
-                  </span>
-                  <span className="text-xs font-mono text-slate-400">{detail.code}</span>
-                  {detail.risk_level && (
-                    <span className="px-2 py-0.5 rounded-md text-[11px] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                      {detail.risk_level}
+            <div className="space-y-3">
+              <div className="flex items-start justify-between gap-2.5">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className={`px-2.5 py-0.5 rounded-lg text-xs font-semibold ${meta.bg}`}>
+                      {meta.label}
                     </span>
-                  )}
+                    <span className="text-xs font-mono text-slate-400">{detail.code}</span>
+                    {detail.risk_level && (
+                      <span className="px-2 py-0.5 rounded-md text-[11px] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                        {detail.risk_level}
+                      </span>
+                    )}
+                  </div>
+                  <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white mt-2 leading-snug">
+                    {detail.name}
+                  </h2>
+                  <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 mt-1.5">
+                    <span className="text-2xl sm:text-3xl font-bold tabular-nums tracking-tight">
+                      {detail.asset_type === "crypto"
+                        ? `$${detail.current_price.toLocaleString("en-US", { maximumFractionDigits: 2 })}`
+                        : `¥${detail.price_cny.toFixed(detail.price_cny < 20 ? 4 : 2)}`}
+                    </span>
+                    <span className={`text-sm font-semibold tabular-nums ${getTrendColorClass(detail.change_pct, cnColor)}`}>
+                      {fmtPct(detail.change_pct)}
+                    </span>
+                    {detail.asset_type === "crypto" && (
+                      <span className="text-xs text-slate-400 tabular-nums">
+                        ≈ {fmtCNY(detail.price_cny)} (汇率 {detail.fx_rate_cny})
+                      </span>
+                    )}
+                    {detail.asset_type === "otc_fund" && detail.estimated_nav && (
+                      <span className="text-xs px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 tabular-nums">
+                        盘中估值 {detail.estimated_nav.toFixed(4)} ({fmtPct(detail.estimated_change_pct)})
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 mt-1.5 tabular-nums">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 font-medium">
+                      <CalendarClock className="w-3 h-3 text-indigo-500" />
+                      价格更新于：{fmtDateTime(detail.last_synced_at)}
+                    </span>
+                    {detail.nav_date && (
+                      <span>行情/净值日：{detail.nav_date}</span>
+                    )}
+                  </div>
                 </div>
-                <h2 className="text-xl font-bold text-slate-900 dark:text-white mt-2">{detail.name}</h2>
-                <div className="flex items-baseline gap-3 mt-2">
-                  <span className="text-3xl font-bold tabular-nums tracking-tight">
-                    {detail.asset_type === "crypto"
-                      ? `$${detail.current_price.toLocaleString("en-US", { maximumFractionDigits: 2 })}`
-                      : `¥${detail.price_cny.toFixed(detail.price_cny < 20 ? 4 : 2)}`}
-                  </span>
-                  <span className={`text-sm font-semibold tabular-nums ${getTrendColorClass(detail.change_pct, cnColor)}`}>
-                    {fmtPct(detail.change_pct)}
-                  </span>
-                  {detail.asset_type === "crypto" && (
-                    <span className="text-xs text-slate-400 tabular-nums">
-                      ≈ {fmtCNY(detail.price_cny)} (汇率 {detail.fx_rate_cny})
-                    </span>
-                  )}
-                  {detail.asset_type === "otc_fund" && detail.estimated_nav && (
-                    <span className="text-xs px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 tabular-nums">
-                      盘中估值 {detail.estimated_nav.toFixed(4)} ({fmtPct(detail.estimated_change_pct)})
-                    </span>
-                  )}
-                </div>
-                <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 mt-1.5 tabular-nums">
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 font-medium">
-                    <CalendarClock className="w-3 h-3 text-indigo-500" />
-                    价格更新于：{fmtDateTime(detail.last_synced_at)}
-                  </span>
-                  {detail.nav_date && (
-                    <span>行情/净值日：{detail.nav_date}</span>
-                  )}
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    onClick={handleSync}
+                    disabled={syncing}
+                    className="p-2 rounded-xl border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    title="立即刷新该产品行情与费率/限购"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${syncing ? "animate-spin text-indigo-500" : ""}`} />
+                  </button>
+                  <button
+                    onClick={() => setMonitorOpen(true)}
+                    className="hidden sm:inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                    title="为此产品设置目标价格/溢价/涨跌 Webhook 监控"
+                  >
+                    <BellPlus className="w-3.5 h-3.5" />
+                    设监控
+                  </button>
+                  <button
+                    onClick={() => onAddTx(detail.id)}
+                    className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    <PlusCircle className="w-3.5 h-3.5" />
+                    记一笔
+                  </button>
+                  <button
+                    onClick={onClose}
+                    className="p-2 rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
               </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  onClick={handleSync}
-                  disabled={syncing}
-                  className="p-2 rounded-xl border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                  title="立即刷新该产品行情与费率/限购"
-                >
-                  <RefreshCw className={`w-4 h-4 ${syncing ? "animate-spin text-indigo-500" : ""}`} />
-                </button>
+
+              {/* 手机端专属快捷双主按钮条 */}
+              <div className="grid grid-cols-2 gap-2 sm:hidden">
                 <button
                   onClick={() => setMonitorOpen(true)}
-                  className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 text-xs font-semibold cursor-pointer whitespace-nowrap"
-                  title="为此产品设置目标价格/溢价/涨跌 Webhook 监控"
+                  className="inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-xs font-semibold cursor-pointer active:scale-[0.98]"
                 >
                   <BellPlus className="w-3.5 h-3.5" />
-                  设监控
+                  设置监控规则
                 </button>
                 <button
                   onClick={() => onAddTx(detail.id)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer active:scale-[0.98]"
                 >
                   <PlusCircle className="w-3.5 h-3.5" />
-                  记一笔
-                </button>
-                <button
-                  onClick={onClose}
-                  className="p-2 rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
+                  记一笔交易
                 </button>
               </div>
             </div>
@@ -459,7 +483,7 @@ export function AssetDetailDrawer({
                   期初持仓录入 / 校准
                 </button>
               </div>
-              <div className="grid grid-cols-4 gap-2.5">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               <div className="rounded-2xl bg-slate-50/90 dark:bg-slate-900 p-3 border border-slate-100 dark:border-slate-800">
                 <div className="text-[11px] text-slate-400">当前总资产</div>
                 <div className="text-sm font-bold tabular-nums mt-1">{fmtCNY(detail.market_value)}</div>
@@ -500,8 +524,20 @@ export function AssetDetailDrawer({
               </div>
             </div>
 
-            {/* 多周期历史走势图 + 本地缓存状态 + 一键 CSV 导出 */}
-            <div className="rounded-2xl border border-slate-200/70 dark:border-slate-800 p-4 space-y-2.5">
+            {/* 多周期历史走势图 + 本地缓存状态 + 一键 CSV 导出（手机端可折叠，默认展开） */}
+            <MobileSection
+              title="历史走势图与数据导出"
+              summary={
+                loadingHist
+                  ? "正在加载历史序列..."
+                  : `已加载 ${history.length} 条记录 · 支持多周期与 CSV 导出`
+              }
+              icon={<Database className="w-3.5 h-3.5 text-indigo-500" />}
+              defaultOpen={true}
+              breakpoint="md"
+              className="rounded-2xl border border-slate-200/70 dark:border-slate-800"
+              bodyClassName="p-3.5 sm:p-4 space-y-2.5"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1 flex-wrap">
                   {detail.asset_type !== "otc_fund" &&
@@ -585,14 +621,24 @@ export function AssetDetailDrawer({
                   {loadingHist ? "正在拉取并缓存历史数据..." : "暂无足够历史数据"}
                 </div>
               )}
-            </div>
+            </MobileSection>
 
-            {/* 场外基金专属深度档案：限购额度、交易费率、管理费、赎回阶梯 */}
+            {/* 场外基金专属深度档案：限购额度、交易费率、管理费、赎回阶梯（手机端默认折叠） */}
             {detail.asset_type === "otc_fund" && (
-              <div className="rounded-2xl border border-indigo-200/60 dark:border-indigo-500/20 bg-indigo-50/30 dark:bg-indigo-500/5 p-4 space-y-4">
-                <div className="flex items-center justify-between">
+              <MobileSection
+                title="场外基金档案 · 限购与费率"
+                summary={`${fmtLimitAmount(detail.daily_limit_amount, detail.purchase_status)} · 申购 ${
+                  detail.purchase_fee_discount ?? "--"
+                }% · 持仓 ${detail.holding_fee_total?.toFixed(2) ?? "--"}%/年`}
+                icon={<ShieldCheck className="w-3.5 h-3.5 text-indigo-500" />}
+                defaultOpen={false}
+                breakpoint="md"
+                className="rounded-2xl border border-indigo-200/60 dark:border-indigo-500/20 bg-indigo-50/30 dark:bg-indigo-500/5"
+                bodyClassName="p-3.5 sm:p-4 space-y-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                    <ShieldCheck className="w-4 h-4 text-indigo-500" />
+                    <ShieldCheck className="w-4 h-4 text-indigo-500 shrink-0" />
                     场外基金核心档案 · 限购与全费率明细
                   </h3>
                   <span
@@ -683,27 +729,35 @@ export function AssetDetailDrawer({
                 )}
 
                 {(detail.fund_company || detail.fund_manager) && (
-                  <div className="flex items-center gap-4 text-xs text-slate-500 pt-1">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 pt-1">
                     <span className="flex items-center gap-1"><Building2 className="w-3.5 h-3.5" /> {detail.fund_company || "--"}</span>
                     <span>基金经理：{detail.fund_manager || "--"}</span>
                     <span>类型：{detail.fund_type || "--"}</span>
                   </div>
                 )}
-              </div>
+              </MobileSection>
             )}
 
-            {/* 场内基金（ETF / LOF / 黄金ETF）专属深度档案：溢价率、IOPV、交易费率、持仓费率 */}
+            {/* 场内基金（ETF / LOF / 黄金ETF）专属深度档案：溢价率、IOPV、交易费率、持仓费率（手机端默认折叠） */}
             {(detail.asset_type === "etf" || (detail.asset_type === "gold" && /^\d+$/.test(detail.code))) && (
-              <div
-                className={`rounded-2xl border p-4 space-y-4 ${
+              <MobileSection
+                title="场内核心指标 · 溢价率与费率"
+                summary={`溢价 ${fmtPct(detail.premium_rate)} · IOPV ${
+                  detail.iopv ? `¥${detail.iopv.toFixed(4)}` : "--"
+                } · 持仓费 ${detail.holding_fee_total?.toFixed(2) ?? "--"}%`}
+                icon={<Percent className="w-3.5 h-3.5 text-sky-500" />}
+                defaultOpen={false}
+                breakpoint="md"
+                className={`rounded-2xl border ${
                   highPremium
                     ? "border-rose-300/70 dark:border-rose-500/30 bg-rose-50/40 dark:bg-rose-500/5"
                     : "border-sky-200/60 dark:border-sky-500/20 bg-sky-50/30 dark:bg-sky-500/5"
                 }`}
+                bodyClassName="p-3.5 sm:p-4 space-y-4"
               >
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                    <Percent className="w-4 h-4 text-sky-500" />
+                    <Percent className="w-4 h-4 text-sky-500 shrink-0" />
                     场内基金核心指标 · 溢价率与持仓费率
                   </h3>
                   {detail.premium_rate != null && (
@@ -766,13 +820,27 @@ export function AssetDetailDrawer({
                     </div>
                   </div>
                 </div>
-              </div>
+              </MobileSection>
             )}
 
-            {/* A股 / 黄金现货 / 加密货币详情 */}
+            {/* A股 / 黄金现货 / 加密货币详情（手机端默认折叠） */}
             {(detail.asset_type === "stock" || detail.asset_type === "crypto" || (detail.asset_type === "gold" && !/^\d+$/.test(detail.code))) && (
-              <div className="rounded-2xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 p-4">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-3">估值与交易成本参数</h3>
+              <MobileSection
+                title="估值与交易成本参数"
+                summary={
+                  detail.asset_type === "stock"
+                    ? `PE ${detail.pe_ttm ?? "--"} · PB ${detail.pb ?? "--"} · 佣金 ${detail.trade_commission_rate ?? 0.015}%`
+                    : detail.asset_type === "crypto"
+                    ? `汇率 ${detail.fx_rate_cny} · 费率 ${detail.spread_rate ?? 0.1}%`
+                    : `克价 ${fmtCNY(detail.price_cny)} · 点差 ${detail.spread_rate ?? 0.15}%`
+                }
+                icon={<Percent className="w-3.5 h-3.5 text-emerald-500" />}
+                defaultOpen={false}
+                breakpoint="md"
+                className="rounded-2xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40"
+                bodyClassName="p-3.5 sm:p-4"
+              >
+                <h3 className="hidden md:block text-sm font-bold text-slate-900 dark:text-white mb-3">估值与交易成本参数</h3>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
                   {detail.asset_type === "stock" && (
                     <>
@@ -823,11 +891,29 @@ export function AssetDetailDrawer({
                     </>
                   )}
                 </div>
-              </div>
+              </MobileSection>
             )}
 
-            {/* 天天基金同款：组合定投计划与费率配置 */}
-            <div className="rounded-2xl border border-slate-200/70 dark:border-slate-800 p-4 space-y-4">
+            {/* 天天基金同款：组合定投计划与费率配置（手机端默认折叠） */}
+            <MobileSection
+              title="定投计划、待滴灌与费率配置"
+              summary={`${
+                detail.dca_is_completed
+                  ? "已达目标暂停"
+                  : detail.auto_dca_enabled && schedules.length > 0
+                  ? `自动定投中 (${schedules.length}组)`
+                  : "未开启自动定投"
+              } · 目标仓位 ${detail.target_weight.toFixed(1)}%${
+                (detail.pending_drip_total ?? 0) > 0
+                  ? ` · 待滴灌 ${fmtCNY(detail.pending_drip_total, 0)}`
+                  : ""
+              }`}
+              icon={<CalendarClock className="w-3.5 h-3.5 text-indigo-500" />}
+              defaultOpen={false}
+              breakpoint="md"
+              className="rounded-2xl border border-slate-200/70 dark:border-slate-800"
+              bodyClassName="p-3.5 sm:p-4 space-y-4"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">定投计划与费率配置</h3>
@@ -1182,7 +1268,7 @@ export function AssetDetailDrawer({
                     <select
                       value={fundingAssetId}
                       onChange={(e) => setFundingAssetId(e.target.value)}
-                      className="rounded-xl border border-teal-200 dark:border-teal-500/30 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs font-medium outline-none focus:border-teal-500"
+                      className="w-full sm:w-auto max-w-full rounded-xl border border-teal-200 dark:border-teal-500/30 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs font-medium outline-none focus:border-teal-500"
                     >
                       <option value="">独立资金（不联动扣款）</option>
                       {cashOptions.map((c) => (
@@ -1292,7 +1378,7 @@ export function AssetDetailDrawer({
                   {saving ? "保存中..." : "保存定投计划与配置"}
                 </button>
               </div>
-            </div>
+            </MobileSection>
           </motion.aside>
 
           <MonitorRuleModal

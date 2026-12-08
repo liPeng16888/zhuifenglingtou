@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Wallet,
@@ -30,12 +31,14 @@ interface AccountSwitcherProps {
   activeAccountId: number;
   onSelectAccount: (acc: InvestmentAccount) => void;
   enabled: boolean;
+  compact?: boolean;
 }
 
 export function AccountSwitcher({
   activeAccountId,
   onSelectAccount,
   enabled,
+  compact = false,
 }: AccountSwitcherProps) {
   const { toast } = useAppTheme();
   const [accounts, setAccounts] = useState<InvestmentAccount[]>([]);
@@ -71,6 +74,7 @@ export function AccountSwitcher({
   }, [loadAccounts]);
 
   useEffect(() => {
+    if (compact) return;
     const onDocClick = (e: MouseEvent) => {
       if (boxRef.current && !boxRef.current.contains(e.target as Node)) {
         setOpen(false);
@@ -78,7 +82,7 @@ export function AccountSwitcher({
     };
     document.addEventListener("mousedown", onDocClick);
     return () => document.removeEventListener("mousedown", onDocClick);
-  }, []);
+  }, [compact]);
 
   const currentAcc = accounts.find((a) => a.id === activeAccountId) || accounts[0] || null;
 
@@ -171,42 +175,169 @@ export function AccountSwitcher({
   if (!enabled) return null;
 
   return (
-    <div ref={boxRef} className="relative mb-4">
-      <button
-        type="button"
-        onClick={() => {
-          setOpen((v) => !v);
-          if (!open) loadAccounts();
-        }}
-        className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-2xl bg-slate-100/80 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-indigo-500/40 transition-colors cursor-pointer"
-        title="点击切换或新建投资账户"
-      >
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div
-            className="w-7 h-7 rounded-xl flex items-center justify-center text-white shrink-0 shadow-xs"
+    <div ref={boxRef} className={compact ? "relative" : "relative mb-4"}>
+      {compact ? (
+        <button
+          type="button"
+          onClick={() => {
+            setOpen((v) => !v);
+            if (!open) loadAccounts();
+          }}
+          className="inline-flex items-center gap-1.5 max-w-[170px] px-2.5 py-1.5 rounded-full bg-slate-100/90 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 active:scale-[0.98] transition-all cursor-pointer"
+          title="切换或新建投资账户"
+        >
+          <span
+            className="w-2.5 h-2.5 rounded-full shrink-0"
             style={{ backgroundColor: currentAcc?.color || "#4F46E5" }}
-          >
-            <Wallet className="w-3.5 h-3.5" />
-          </div>
-          <div className="min-w-0 text-left">
-            <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
-              {currentAcc?.name || "默认主账户"}
+          />
+          <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+            {currentAcc?.name || "默认主账户"}
+          </span>
+          <ChevronDown
+            className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform ${open ? "rotate-180" : ""}`}
+          />
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={() => {
+            setOpen((v) => !v);
+            if (!open) loadAccounts();
+          }}
+          className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-2xl bg-slate-100/80 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-indigo-500/40 transition-colors cursor-pointer"
+          title="点击切换或新建投资账户"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div
+              className="w-7 h-7 rounded-xl flex items-center justify-center text-white shrink-0 shadow-xs"
+              style={{ backgroundColor: currentAcc?.color || "#4F46E5" }}
+            >
+              <Wallet className="w-3.5 h-3.5" />
             </div>
-            <div className="text-[10px] text-slate-400 tabular-nums truncate">
-              {currentAcc
-                ? `${currentAcc.asset_count} 只产品 · ${fmtCNY(currentAcc.total_market_value, 0)}`
-                : "点击切换账户"}
+            <div className="min-w-0 text-left">
+              <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                {currentAcc?.name || "默认主账户"}
+              </div>
+              <div className="text-[10px] text-slate-400 tabular-nums truncate">
+                {currentAcc
+                  ? `${currentAcc.asset_count} 只产品 · ${fmtCNY(currentAcc.total_market_value, 0)}`
+                  : "点击切换账户"}
+              </div>
             </div>
           </div>
-        </div>
-        <ChevronDown
-          className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${open ? "rotate-180" : ""}`}
-        />
-      </button>
+          <ChevronDown
+            className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${open ? "rotate-180" : ""}`}
+          />
+        </button>
+      )}
 
-      {/* 下拉账户切换面板 */}
+      {/* 下拉账户切换面板（桌面端为下拉框，手机端 compact 通过 Portal 挂载到 body 避开顶栏 backdrop-filter 层叠上下文） */}
+      {compact && typeof document !== "undefined"
+        ? createPortal(
+            <AnimatePresence>
+              {open && (
+                <div className="fixed inset-0 z-[80] flex items-end justify-center">
+                  <motion.div
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    onClick={() => setOpen(false)}
+                    className="absolute inset-0 bg-slate-900/45 backdrop-blur-xs"
+                  />
+                  <motion.div
+                    initial={{ y: "100%" }}
+                    animate={{ y: 0 }}
+                    exit={{ y: "100%" }}
+                    transition={{ type: "spring", stiffness: 380, damping: 34 }}
+                    className="relative w-full max-w-lg rounded-t-3xl bg-white dark:bg-slate-900 border-t border-slate-200/90 dark:border-slate-800 shadow-2xl p-4 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] space-y-3"
+                  >
+                    <div className="w-10 h-1 rounded-full bg-slate-200 dark:bg-slate-700 mx-auto" />
+                    <div className="flex items-center justify-between px-1">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white">切换投资账户</h3>
+                        <p className="text-[11px] text-slate-400">各账户资产、流水与调仓规则完全独立隔离</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setOpen(false)}
+                        className="p-2 rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="max-h-[52vh] overflow-y-auto space-y-1.5">
+                      {accounts.map((acc) => {
+                        const isActive = acc.id === activeAccountId;
+                        return (
+                          <div
+                            key={acc.id}
+                            onClick={() => handleSelect(acc)}
+                            className={`flex items-center justify-between gap-2 px-3 py-3 rounded-2xl cursor-pointer transition-colors ${
+                              isActive
+                                ? "bg-indigo-50/90 dark:bg-indigo-500/15 border border-indigo-200/70 dark:border-indigo-500/30 text-indigo-700 dark:text-indigo-200"
+                                : "bg-slate-50/80 dark:bg-slate-800/50 border border-transparent text-slate-700 dark:text-slate-200"
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span
+                                className="w-3 h-3 rounded-full shrink-0"
+                                style={{ backgroundColor: acc.color || "#4F46E5" }}
+                              />
+                              <div className="min-w-0">
+                                <div className="text-sm font-semibold truncate flex items-center gap-1.5">
+                                  <span>{acc.name}</span>
+                                  {isActive && <Check className="w-3.5 h-3.5 text-indigo-500 shrink-0" />}
+                                </div>
+                                <div className="text-xs text-slate-400 tabular-nums mt-0.5">
+                                  {acc.asset_count} 只产品 · {fmtCNY(acc.total_market_value, 0)}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={(e) => openEditModal(acc, e)}
+                                className="p-2 rounded-xl text-slate-400 hover:text-indigo-600 bg-white/80 dark:bg-slate-900/80 cursor-pointer"
+                                title="重命名/修改颜色"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              {accounts.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => handleDelete(acc, e)}
+                                  className="p-2 rounded-xl text-slate-400 hover:text-rose-500 bg-white/80 dark:bg-slate-900/80 cursor-pointer"
+                                  title="删除账户"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={openCreateModal}
+                      className="w-full flex items-center justify-center gap-1.5 py-3 rounded-2xl text-xs font-semibold bg-indigo-600 text-white shadow-sm cursor-pointer active:scale-[0.99]"
+                    >
+                      <Plus className="w-4 h-4" />
+                      新建投资账户
+                    </button>
+                  </motion.div>
+                </div>
+              )}
+            </AnimatePresence>,
+            document.body
+          )
+        : null}
+
       <AnimatePresence>
-        {open && (
+        {open && !compact && (
           <motion.div
             initial={{ opacity: 0, y: -6, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -248,7 +379,7 @@ export function AccountSwitcher({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                    <div className="flex items-center gap-0.5 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity shrink-0">
                       <button
                         type="button"
                         onClick={(e) => openEditModal(acc, e)}
@@ -287,23 +418,26 @@ export function AccountSwitcher({
         )}
       </AnimatePresence>
 
-      {/* 新建 / 编辑账户弹窗 */}
-      <AnimatePresence>
-        {modalOpen && (
-          <div className="fixed inset-0 z-[70] flex items-center justify-center p-4">
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setModalOpen(false)}
-              className="absolute inset-0 bg-slate-900/40 backdrop-blur-xs"
-            />
-            <motion.div
-              initial={{ opacity: 0, scale: 0.96, y: 12 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.96, y: 12 }}
-              className="relative w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-2xl p-6"
-            >
+      {/* 新建 / 编辑账户弹窗（通过 Portal 挂载到 body，手机端底部抽屉） */}
+      {typeof document !== "undefined"
+        ? createPortal(
+            <AnimatePresence>
+              {modalOpen && (
+                <div className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center p-0 sm:p-4">
+                  <motion.div
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    onClick={() => setModalOpen(false)}
+                    className="absolute inset-0 bg-slate-900/40 backdrop-blur-xs"
+                  />
+                  <motion.div
+                    initial={{ opacity: 0, scale: 0.96, y: 24 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.96, y: 24 }}
+                    className="relative w-full max-w-md rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-2xl p-5 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-6 max-h-[92dvh] overflow-y-auto"
+                  >
+                    <div className="sm:hidden w-10 h-1 rounded-full bg-slate-200 dark:bg-slate-700 mx-auto mb-3" />
               <div className="flex items-center justify-between mb-4">
                 <div className="flex items-center gap-2.5">
                   <div
@@ -393,10 +527,13 @@ export function AccountSwitcher({
                   </button>
                 </div>
               </form>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+                  </motion.div>
+                </div>
+              )}
+            </AnimatePresence>,
+            document.body
+          )
+        : null}
     </div>
   );
 }

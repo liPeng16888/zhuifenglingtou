@@ -22,6 +22,7 @@ import { fmtDateTime } from "@/lib/format";
 import { useAppTheme } from "@/components/ThemeProvider";
 import { MonitorRuleForm, MonitorRuleModal } from "@/components/MonitorRuleModal";
 import { GroupedRuleList } from "@/components/GroupedRuleList";
+import { MobileSection } from "@/components/MobileSection";
 
 const CHANNEL_LABELS: Record<string, string> = {
   feishu: "飞书群机器人",
@@ -224,17 +225,17 @@ export default function AlertsPage() {
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div className="space-y-4 sm:space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
             提醒中心、Webhook 与调度设置
           </h1>
           <p className="text-xs text-slate-500 mt-1">
             管理调仓/溢价/限购预警通知、配置飞书/钉钉/企业微信机器人，并监控每日多轮实时更新任务
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-1 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-1 rounded-2xl w-fit">
+        <div className="flex items-center gap-1 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-1 rounded-2xl w-full sm:w-fit overflow-x-auto no-scrollbar">
           {[
             { key: "monitors", label: `监控规则 (${rules.filter((r) => r.enabled).length})`, icon: Radar },
             { key: "alerts", label: `预警消息 (${alerts.filter((a) => !a.is_read).length})`, icon: BellRing },
@@ -246,7 +247,7 @@ export default function AlertsPage() {
               <button
                 key={t.key}
                 onClick={() => setTab(t.key as typeof tab)}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                   tab === t.key
                     ? "bg-indigo-600 text-white shadow-xs"
                     : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
@@ -303,10 +304,18 @@ export default function AlertsPage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-            {/* 左侧：新建多条件监控规则 */}
-            <div className="xl:col-span-6 glass-card rounded-3xl p-5 space-y-4 h-fit">
-              <div>
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-3.5 sm:gap-5">
+            {/* 左侧：新建多条件监控规则（手机端默认折叠，避免把已配置规则挤到屏幕外） */}
+            <MobileSection
+              title="新建监控提醒规则"
+              summary="点击展开创建 · 支持价格、溢价、涨跌、限购与仓位偏离"
+              icon={<Plus className="w-3.5 h-3.5 text-indigo-500" />}
+              defaultOpen={false}
+              breakpoint="xl"
+              className="xl:col-span-6 glass-card rounded-3xl h-fit"
+              bodyClassName="p-4 sm:p-5 space-y-4"
+            >
+              <div className="hidden xl:block">
                 <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                   <Plus className="w-4 h-4 text-indigo-500" />
                   新建监控提醒规则
@@ -316,18 +325,31 @@ export default function AlertsPage() {
                 </p>
               </div>
               <MonitorRuleForm assets={assets} groups={groups} onCreated={loadAll} />
-            </div>
+            </MobileSection>
 
-            {/* 右侧：按规则大类分组展示（仅显示已创建规则的分类） */}
-            <div className="xl:col-span-6 glass-card rounded-3xl p-5 space-y-3.5">
-              <div className="flex items-center justify-between">
+            {/* 右侧：按规则大类分组展示（手机端默认展开且可折叠） */}
+            <MobileSection
+              title="已配置监控规则"
+              summary={`共 ${rules.length} 条规则 · ${rules.filter((r) => r.enabled).length} 条启用中`}
+              icon={<Radar className="w-3.5 h-3.5 text-indigo-500" />}
+              badge={
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-50 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-300 tabular-nums">
+                  {rules.length}
+                </span>
+              }
+              defaultOpen={true}
+              breakpoint="xl"
+              className="xl:col-span-6 glass-card rounded-3xl"
+              bodyClassName="p-4 sm:p-5 space-y-3.5"
+            >
+              <div className="hidden xl:flex items-center justify-between">
                 <h2 className="text-sm font-bold text-slate-900 dark:text-white">
                   已配置监控规则（{rules.length} 条）
                 </h2>
                 <span className="text-[11px] text-slate-400">按规则大类自动归组 · 仅展示已建分类</span>
               </div>
 
-              <div className="max-h-[680px] overflow-y-auto pr-1">
+              <div className="xl:max-h-[680px] xl:overflow-y-auto xl:pr-1">
                 <GroupedRuleList
                   rules={rules}
                   checkingRuleId={checkingRuleId}
@@ -335,10 +357,10 @@ export default function AlertsPage() {
                   onToggleRule={handleToggleRule}
                   onDeleteRule={handleDeleteRule}
                   onEditRule={(r) => setEditingRule(r)}
-                  emptyText="暂无监控规则，可在左侧按单个/多个产品或合并品种快速创建。"
+                  emptyText="暂无监控规则，可展开上方「新建监控提醒规则」快速创建。"
                 />
               </div>
-            </div>
+            </MobileSection>
           </div>
 
           <MonitorRuleModal
@@ -437,70 +459,88 @@ export default function AlertsPage() {
 
       {/* Tab 2: Webhook 通道配置 */}
       {tab === "webhooks" && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <form onSubmit={handleAddWebhook} className="lg:col-span-5 glass-card rounded-3xl p-5 space-y-4 h-fit">
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-              <Plus className="w-4 h-4 text-indigo-500" />
-              添加群机器人 Webhook
-            </h2>
-            <div className="space-y-3 text-xs">
-              <div>
-                <label className="block text-[11px] text-slate-400 mb-1">机器人平台</label>
-                <select
-                  value={whType}
-                  onChange={(e) => setWhType(e.target.value as WebhookChannel["channel_type"])}
-                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2.5 outline-none"
-                >
-                  <option value="feishu">飞书群机器人（支持卡片与签名校验）</option>
-                  <option value="dingtalk">钉钉群机器人（支持 Markdown 与加签 Secret）</option>
-                  <option value="wecom">企业微信群机器人（Markdown）</option>
-                  <option value="custom">自定义 JSON Webhook</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-[11px] text-slate-400 mb-1">通道备注名称</label>
-                <input
-                  type="text"
-                  placeholder="例如：我的投资提醒群"
-                  value={whName}
-                  onChange={(e) => setWhName(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2.5 outline-none focus:border-indigo-500"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Webhook URL</label>
-                <input
-                  type="url"
-                  required
-                  placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..."
-                  value={whUrl}
-                  onChange={(e) => setWhUrl(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2.5 outline-none focus:border-indigo-500"
-                />
-              </div>
-              {(whType === "feishu" || whType === "dingtalk") && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 sm:gap-5">
+          <MobileSection
+            title="添加群机器人 Webhook"
+            summary="支持飞书 / 钉钉 / 企业微信 / 自定义 JSON"
+            icon={<Plus className="w-3.5 h-3.5 text-indigo-500" />}
+            defaultOpen={webhooks.length === 0}
+            breakpoint="lg"
+            className="lg:col-span-5 glass-card rounded-3xl h-fit"
+            bodyClassName="p-4 sm:p-5"
+          >
+            <form onSubmit={handleAddWebhook} className="space-y-4">
+              <h2 className="hidden lg:flex text-sm font-bold text-slate-900 dark:text-white items-center gap-1.5">
+                <Plus className="w-4 h-4 text-indigo-500" />
+                添加群机器人 Webhook
+              </h2>
+              <div className="space-y-3 text-xs">
                 <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">签名密钥 Secret（可选，如群机器人开启了加签则填写）</label>
+                  <label className="block text-[11px] text-slate-400 mb-1">机器人平台</label>
+                  <select
+                    value={whType}
+                    onChange={(e) => setWhType(e.target.value as WebhookChannel["channel_type"])}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2.5 outline-none"
+                  >
+                    <option value="feishu">飞书群机器人（支持卡片与签名校验）</option>
+                    <option value="dingtalk">钉钉群机器人（支持 Markdown 与加签 Secret）</option>
+                    <option value="wecom">企业微信群机器人（Markdown）</option>
+                    <option value="custom">自定义 JSON Webhook</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">通道备注名称</label>
                   <input
-                    type="password"
-                    placeholder="SEC... 或飞书签名校验密钥"
-                    value={whSecret}
-                    onChange={(e) => setWhSecret(e.target.value)}
+                    type="text"
+                    placeholder="例如：我的投资提醒群"
+                    value={whName}
+                    onChange={(e) => setWhName(e.target.value)}
                     className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2.5 outline-none focus:border-indigo-500"
                   />
                 </div>
-              )}
-            </div>
-            <button
-              type="submit"
-              className="w-full py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
-            >
-              保存推送通道
-            </button>
-          </form>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">Webhook URL</label>
+                  <input
+                    type="url"
+                    required
+                    placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..."
+                    value={whUrl}
+                    onChange={(e) => setWhUrl(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2.5 outline-none focus:border-indigo-500"
+                  />
+                </div>
+                {(whType === "feishu" || whType === "dingtalk") && (
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">签名密钥 Secret（可选，如群机器人开启了加签则填写）</label>
+                    <input
+                      type="password"
+                      placeholder="SEC... 或飞书签名校验密钥"
+                      value={whSecret}
+                      onChange={(e) => setWhSecret(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2.5 outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                )}
+              </div>
+              <button
+                type="submit"
+                className="w-full py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                保存推送通道
+              </button>
+            </form>
+          </MobileSection>
 
-          <div className="lg:col-span-7 glass-card rounded-3xl p-5 space-y-3">
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white">已配置的 Webhook 通道</h2>
+          <MobileSection
+            title="已配置的 Webhook 通道"
+            summary={webhooks.length > 0 ? `${webhooks.length} 个通道` : "尚未配置通道"}
+            icon={<Webhook className="w-3.5 h-3.5 text-indigo-500" />}
+            defaultOpen={true}
+            breakpoint="lg"
+            className="lg:col-span-7 glass-card rounded-3xl"
+            bodyClassName="p-4 sm:p-5 space-y-3"
+          >
+            <h2 className="hidden lg:block text-sm font-bold text-slate-900 dark:text-white">已配置的 Webhook 通道</h2>
             {webhooks.length === 0 ? (
               <div className="py-12 text-center text-xs text-slate-400">
                 尚未配置 Webhook。在左侧填入飞书、钉钉或企业微信机器人链接，触发调仓规则时即可实时接收推送。
@@ -538,17 +578,25 @@ export default function AlertsPage() {
                 </div>
               ))
             )}
-          </div>
+          </MobileSection>
         </div>
       )}
 
       {/* Tab 3: 每日多轮调度与系统管理 */}
       {tab === "scheduler" && (
-        <div className="space-y-5">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-            <div className="lg:col-span-6 glass-card rounded-3xl p-5 space-y-3">
+        <div className="space-y-3.5 sm:space-y-5">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 sm:gap-5">
+            <MobileSection
+              title="每日多轮自动更新计划"
+              summary={`共 ${jobs.length} 项定时调度任务运行中`}
+              icon={<Clock className="w-3.5 h-3.5 text-indigo-500" />}
+              defaultOpen={true}
+              breakpoint="lg"
+              className="lg:col-span-6 glass-card rounded-3xl"
+              bodyClassName="p-4 sm:p-5 space-y-3"
+            >
               <div className="flex items-center justify-between">
-                <h2 className="text-sm font-bold text-slate-900 dark:text-white">每日多轮自动更新计划</h2>
+                <h2 className="hidden lg:block text-sm font-bold text-slate-900 dark:text-white">每日多轮自动更新计划</h2>
                 <button
                   onClick={handleSyncNow}
                   disabled={syncing}
@@ -568,10 +616,18 @@ export default function AlertsPage() {
                   </div>
                 ))}
               </div>
-            </div>
+            </MobileSection>
 
-            <div className="lg:col-span-6 glass-card rounded-3xl p-5 space-y-3">
-              <h2 className="text-sm font-bold text-slate-900 dark:text-white">最近行情同步日志</h2>
+            <MobileSection
+              title="最近行情同步日志"
+              summary={syncLogs.length > 0 ? `最近 ${syncLogs.length} 条 · ${fmtDateTime(syncLogs[0].created_at)}` : "暂无同步日志"}
+              icon={<RefreshCw className="w-3.5 h-3.5 text-emerald-500" />}
+              defaultOpen={false}
+              breakpoint="lg"
+              className="lg:col-span-6 glass-card rounded-3xl"
+              bodyClassName="p-4 sm:p-5 space-y-3"
+            >
+              <h2 className="hidden lg:block text-sm font-bold text-slate-900 dark:text-white">最近行情同步日志</h2>
               <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs max-h-96 overflow-y-auto">
                 {syncLogs.map((l) => (
                   <div key={l.id} className="py-2.5 flex items-center justify-between gap-3">
@@ -591,14 +647,22 @@ export default function AlertsPage() {
                   </div>
                 ))}
               </div>
-            </div>
+            </MobileSection>
           </div>
 
           {/* 本地历史日线缓存管理 */}
-          <div className="glass-card rounded-3xl p-5 space-y-4">
+          <MobileSection
+            title="本地历史日线缓存库"
+            summary={`已缓存 ${cacheStats?.symbol_count ?? 0} 个标的 · ${(cacheStats?.total_rows ?? 0).toLocaleString()} 条日线`}
+            icon={<Database className="w-3.5 h-3.5 text-indigo-500" />}
+            defaultOpen={false}
+            breakpoint="lg"
+            className="glass-card rounded-3xl"
+            bodyClassName="p-4 sm:p-5 space-y-4"
+          >
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <h3 className="hidden lg:flex text-sm font-bold text-slate-900 dark:text-white items-center gap-1.5">
                   <Database className="w-4 h-4 text-indigo-500" />
                   本地历史日线缓存库（防限流 · 增量同步）
                 </h3>
@@ -636,32 +700,40 @@ export default function AlertsPage() {
                 ))}
               </div>
             )}
-          </div>
+          </MobileSection>
 
-          <div className="glass-card rounded-3xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <MobileSection
+            title="数据管理与重置"
+            summary="恢复示例组合或一键清空数据"
+            icon={<RotateCcw className="w-3.5 h-3.5 text-rose-500" />}
+            defaultOpen={false}
+            breakpoint="lg"
+            className="glass-card rounded-3xl"
+            bodyClassName="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+          >
             <div>
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">数据管理与重置</h3>
+              <h3 className="hidden lg:block text-sm font-bold text-slate-900 dark:text-white">数据管理与重置</h3>
               <p className="text-xs text-slate-400 mt-0.5">
                 体验完示例组合后，可一键清空全部示例数据以录入你的真实定投账户，或随时恢复示例数据。
               </p>
             </div>
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
               <button
                 onClick={() => handleReset(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-2 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 恢复示例组合
               </button>
               <button
                 onClick={() => handleReset(false)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400 hover:bg-rose-100 cursor-pointer"
+                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-2 rounded-xl text-xs font-semibold bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400 hover:bg-rose-100 cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 一键清空全部数据
               </button>
             </div>
-          </div>
+          </MobileSection>
         </div>
       )}
     </div>

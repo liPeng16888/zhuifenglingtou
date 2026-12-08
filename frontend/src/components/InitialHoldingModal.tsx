@@ -401,7 +401,7 @@ export function InitialHoldingModal({
   return (
     <AnimatePresence>
       {open && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center p-0 sm:p-4">
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -410,12 +410,13 @@ export function InitialHoldingModal({
             className="absolute inset-0 bg-slate-900/40 backdrop-blur-xs"
           />
           <motion.div
-            initial={{ opacity: 0, scale: 0.96, y: 12 }}
+            initial={{ opacity: 0, scale: 0.96, y: 24 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 12 }}
+            exit={{ opacity: 0, scale: 0.96, y: 24 }}
             transition={{ type: "spring", stiffness: 420, damping: 32 }}
-            className="relative w-full max-w-5xl rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-2xl p-6 max-h-[90vh] overflow-y-auto"
+            className="relative w-full max-w-5xl rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-2xl p-4 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-6 max-h-[92dvh] overflow-y-auto"
           >
+            <div className="sm:hidden w-10 h-1 rounded-full bg-slate-200 dark:bg-slate-700 mx-auto mb-3" />
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-2xl bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
@@ -500,8 +501,155 @@ export function InitialHoldingModal({
                 </div>
               </div>
 
-              {/* 批量录入表格 */}
-              <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-x-auto max-h-[48vh] overflow-y-auto">
+              {/* 手机端批量录入卡片列表 (< md) */}
+              <div className="md:hidden space-y-2.5 max-h-[48vh] overflow-y-auto pr-0.5">
+                {visibleAssets.map((a) => {
+                  const meta = ASSET_TYPE_META[a.asset_type];
+                  const r = rows[a.id] || emptyRow();
+                  const prev = computePreview(a, r);
+                  const unit = getShareUnit(a.asset_type, a.code);
+                  return (
+                    <div
+                      key={`m-${a.id}`}
+                      className="p-3 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className={`px-1.5 py-0.5 rounded text-[9px] font-semibold shrink-0 ${meta.bg}`}>
+                            {meta.short}
+                          </span>
+                          <span className="font-bold text-slate-800 dark:text-slate-100 truncate">
+                            {a.name}
+                          </span>
+                        </div>
+                        <span className="text-[10px] text-slate-400 font-mono tabular-nums shrink-0">
+                          {a.code} · ¥{a.price_cny.toFixed(a.price_cny < 20 ? 4 : 2)}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[10px] text-slate-400 mb-1">
+                            {mode === "shares_cost" ? "已确认份额/币数" : "当前总资产(¥)"}
+                          </label>
+                          <input
+                            type="number"
+                            step="any"
+                            min="0"
+                            placeholder={
+                              mode === "shares_cost"
+                                ? a.asset_type === "crypto"
+                                  ? "0.00501084"
+                                  : "130.60"
+                                : "232.92"
+                            }
+                            value={r.v1}
+                            onChange={(e) => setCell(a.id, "v1", e.target.value)}
+                            className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-2 text-xs tabular-nums outline-none focus:border-indigo-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-400 mb-1">
+                            {mode === "mv_profit"
+                              ? "持仓收益(¥)"
+                              : mode === "mv_return_pct"
+                              ? "收益率(%)"
+                              : "成本单价(¥)"}
+                          </label>
+                          <input
+                            type="number"
+                            step="any"
+                            placeholder={
+                              mode === "mv_profit"
+                                ? "2.92"
+                                : mode === "mv_return_pct"
+                                ? "1.46"
+                                : "1.6068"
+                            }
+                            value={r.v2}
+                            onChange={(e) => setCell(a.id, "v2", e.target.value)}
+                            className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-2 text-xs tabular-nums outline-none focus:border-indigo-500"
+                          />
+                        </div>
+                      </div>
+
+                      {/* 在途资金多笔录入 */}
+                      <div className="space-y-1.5">
+                        <div className="text-[10px] text-amber-600 dark:text-amber-400">
+                          在途/待确认资金（选填，可点击 + 添多笔）
+                        </div>
+                        {r.pendingEntries.map((entry, idx) => {
+                          const hasAmt = entry.amount !== "" && parseFloat(entry.amount) > 0;
+                          return (
+                            <div key={idx} className="flex items-center gap-1.5">
+                              <input
+                                type="number"
+                                step="any"
+                                min="0"
+                                placeholder="在途 ¥"
+                                value={entry.amount}
+                                onChange={(e) =>
+                                  updatePendingEntry(a.id, idx, { amount: e.target.value })
+                                }
+                                className="flex-1 min-w-0 rounded-xl border border-amber-200 dark:border-amber-500/40 bg-amber-50/40 dark:bg-amber-500/10 px-2.5 py-1.5 text-xs tabular-nums outline-none focus:border-amber-500"
+                              />
+                              {(hasAmt || r.pendingEntries.length > 1) && (
+                                <input
+                                  type="date"
+                                  value={entry.navDate}
+                                  onChange={(e) =>
+                                    updatePendingEntry(a.id, idx, { navDate: e.target.value })
+                                  }
+                                  className="w-[116px] rounded-xl border border-amber-200 dark:border-amber-500/40 bg-white dark:bg-slate-950 px-2 py-1.5 text-[11px] tabular-nums outline-none"
+                                />
+                              )}
+                              {idx === r.pendingEntries.length - 1 && (hasAmt || r.pendingEntries.length > 1) && (
+                                <button
+                                  type="button"
+                                  onClick={() => addPendingEntry(a.id)}
+                                  className="p-1.5 rounded-lg bg-amber-100/80 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300 shrink-0"
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                              {r.pendingEntries.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => removePendingEntry(a.id, idx)}
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 shrink-0"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {prev && (
+                        <div className="pt-1.5 border-t border-slate-200/60 dark:border-slate-800/70 text-[11px] tabular-nums">
+                          {"error" in prev ? (
+                            <span className="text-rose-500">{prev.error}</span>
+                          ) : prev.pendingOnly ? (
+                            <span className="text-amber-600 dark:text-amber-400 font-semibold">
+                              仅在途 {fmtCNY(prev.pending)}
+                              {prev.pendingCount > 1 ? ` (${prev.pendingCount}笔)` : ""} · 待净值公布自动确认
+                            </span>
+                          ) : (
+                            <span className="text-slate-600 dark:text-slate-300">
+                              预览：<strong>{fmtCNY(prev.totalMv)}</strong> ({prev.retPct >= 0 ? "+" : ""}
+                              {prev.retPct.toFixed(2)}%) · {fmtShares(prev.shares, a.asset_type)} {unit}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* 桌面端批量录入表格 (md+) */}
+              <div className="hidden md:block rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-x-auto max-h-[48vh] overflow-y-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead className="sticky top-0 bg-slate-50 dark:bg-slate-900 z-10 border-b border-slate-200/70 dark:border-slate-800 text-[11px] text-slate-500">
                     <tr>

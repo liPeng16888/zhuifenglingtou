@@ -36,6 +36,32 @@ body {
     "Hiragino Sans GB", "Microsoft YaHei", "Inter", sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  -webkit-tap-highlight-color: transparent;
+  overflow-x: clip;
+}
+
+/* 移动端隐藏横向滚动条（保留惯性滑动） */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* iOS / Android 安全区域适配 */
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+/* 触控设备防止点击 hover 样式残留并优化反馈 */
+@media (hover: none) {
+  .glass-card-hover:hover {
+    transform: none;
+  }
 }
 
 .tabular-nums {
